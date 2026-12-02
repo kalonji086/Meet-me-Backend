@@ -2,8 +2,15 @@
 <html lang="fr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#172033">
+    <meta name="application-name" content="Acemia Admin">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <title>Acemia · Administration</title>
+    <link rel="manifest" href="/admin-portal/manifest.webmanifest">
+    <link rel="icon" href="/admin-portal/icon-192.png" type="image/png">
+    <link rel="apple-touch-icon" href="/admin-portal/apple-touch-icon.png">
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/axios/1.6.2/axios.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -65,6 +72,7 @@
             --admin-surface: #ffffff;
         }
         body { background: #f4f6fb; color: var(--admin-ink); }
+        body { height: 100dvh; }
         #main-container { background: #f4f6fb; }
         #sidebar {
             background: linear-gradient(180deg, #172033 0%, #111827 100%);
@@ -423,6 +431,15 @@
             #sidebar-overlay.active { display: block; }
         }
         @media (max-width: 640px) {
+            #main-container { width: 100%; height: 100dvh; min-height: 0; }
+            #admin-workspace { min-height: 0; }
+            #sidebar { padding-top: env(safe-area-inset-top); }
+            #sidebar > div:last-child { padding-bottom: max(1.5rem, env(safe-area-inset-bottom)); }
+            #admin-topbar { padding-top: max(.65rem, env(safe-area-inset-top)); }
+            #admin-section-heading { flex: 1; }
+            #admin-section-heading > button { margin-right: .5rem; }
+            #admin-topbar > div:last-child { gap: .5rem; }
+            #admin-main { overscroll-behavior: contain; }
             .stats-chart-wrap, .stats-chart-wrap.tall { height: 270px; }
             .stats-chart-wrap.stats-school-chart-wrap { height: var(--stats-school-chart-height, 270px); }
             .stats-kpi { min-height: 96px; }
@@ -685,7 +702,7 @@
                     </div>
                 </div>
 
-                <div class="flex items-center space-x-3 lg:space-x-6">
+                <div class="flex items-center gap-2 sm:gap-3 lg:gap-6">
                     <!-- Avatar update -->
                     <div class="relative group">
                         <button onclick="document.getElementById('admin-avatar-input').click()" class="relative">
@@ -701,6 +718,11 @@
                         <i data-lucide="inbox" class="w-5 h-5"></i>
                         <span class="hidden sm:inline text-xs font-bold">Boîte de réception</span>
                         <span id="admin-notifications-badge" class="hidden absolute -top-1 -right-1 min-w-[18px] h-[18px] bg-red-500 text-white text-[10px] font-black rounded-full border-2 border-white flex items-center justify-center px-1">0</span>
+                    </button>
+
+                    <button type="button" id="install-app-button" aria-label="Installer Acemia Admin" title="Installer Acemia Admin" class="hidden flex items-center gap-2 rounded-xl bg-purple-50 px-3 py-2 text-purple-700 hover:bg-purple-100 transition-all">
+                        <i data-lucide="download" class="w-5 h-5"></i>
+                        <span class="hidden sm:inline text-xs font-bold">Installer</span>
                     </button>
 
                     <p id="admin-name" class="text-sm font-black text-purple-600 bg-purple-50 px-4 py-1.5 rounded-full uppercase">Admin</p>
@@ -9665,5 +9687,6 @@
             }, "Envoyer la réponse", "indigo");
         }
     </script>
+    <script src="/admin-portal/pwa.js"></script>
 </body>
 </html>

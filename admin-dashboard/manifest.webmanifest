@@ -1,0 +1,33 @@
+{
+  "id": "/admin-portal/",
+  "name": "Acemia Administration",
+  "short_name": "Acemia Admin",
+  "description": "Tableau de bord d'administration Acemia",
+  "lang": "fr",
+  "start_url": "/admin-portal/",
+  "scope": "/admin-portal/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f6fb",
+  "theme_color": "#172033",
+  "icons": [
+    {
+      "src": "/admin-portal/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/admin-portal/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/admin-portal/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

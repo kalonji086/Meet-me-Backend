@@ -18,9 +18,13 @@ class StorageService {
    */
   async enhanceImage(buffer, mimetype) {
     try {
+      if (mimetype === 'image/gif') {
+        return { buffer, mimetype, extension: null };
+      }
+
       logger.info('✨ Amélioration de la qualité de l\'image en cours...');
 
-      let pipeline = sharp(buffer);
+      let pipeline = sharp(buffer).rotate();
 
       // 1. Redimensionnement intelligent pour garder la netteté
       pipeline = pipeline.resize(800, 800, {
@@ -43,7 +47,11 @@ class StorageService {
 
       // 3. Conversion en format optimisé (WebP pour la qualité/poids)
       // Si c'est un avatar, on force un format propre
-      const enhancedBuffer = await pipeline.webp({ quality: 85 }).toBuffer();
+      const enhancedBuffer = await pipeline.webp({ quality: 78, effort: 4 }).toBuffer();
+
+      if (enhancedBuffer.length >= buffer.length && buffer.length <= 512 * 1024) {
+        return { buffer, mimetype, extension: null };
+      }
 
       return {
         buffer: enhancedBuffer,
@@ -52,7 +60,7 @@ class StorageService {
       };
     } catch (error) {
       logger.error('Erreur lors de l\'amélioration de l\'image:', error);
-      return { buffer, mimetype, extension: null }; // Retourne l'original en cas d'échec
+      throw new Error('Impossible d’optimiser cette image');
     }
   }
 
@@ -97,7 +105,7 @@ class StorageService {
         buffer = enhanced.buffer;
         mimetype = enhanced.mimetype;
         if (enhanced.extension) {
-          originalName = originalName.split('.')[0] + '.' + enhanced.extension;
+          originalName = `${originalName.replace(/\.[^/.]+$/, '')}.${enhanced.extension}`;
         }
       }
 
@@ -128,9 +136,9 @@ class StorageService {
       return {
         success: true,
         fileUrl: publicUrl,
-        fileName: file.originalname,
-        fileSize: file.size,
-        mimeType: file.mimetype,
+        fileName: originalName,
+        fileSize: buffer.length,
+        mimeType: mimetype,
         storageType: 'supabase',
       };
     } catch (error) {

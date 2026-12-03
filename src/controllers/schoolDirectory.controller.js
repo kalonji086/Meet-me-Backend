@@ -46,7 +46,7 @@ const searchLocation = async (location) => {
   try {
     const response = await withNominatimRateLimit(() => axios.get(nominatimUrl, {
       params,
-      timeout: 8000,
+      timeout: 15000,
       headers: { 'User-Agent': userAgent }
     }));
     place = response.data?.[0];
@@ -57,7 +57,7 @@ const searchLocation = async (location) => {
   if (!place) {
     const response = await axios.get(photonUrl, {
       params: { q: location, limit: 1 },
-      timeout: 5000,
+      timeout: 10000,
       headers: { 'User-Agent': userAgent }
     });
     const feature = response.data?.features?.[0];
@@ -96,7 +96,7 @@ const fetchOverpassElements = async (query, userAgent) => {
   for (const url of overpassUrls) {
     try {
       const response = await axios.post(url, `data=${encodeURIComponent(query)}`, {
-        timeout: 5000,
+        timeout: 20000,
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           'User-Agent': userAgent
@@ -210,6 +210,46 @@ const persistOsmSchools = async (schools) => {
   }));
 };
 
+const searchLocalSchools = async (location, place) => {
+  const city = place?.city || location.split(',')[0].trim();
+  if (!city) return [];
+
+  const countryFilter = place?.country
+    ? `AND LOWER(COALESCE(country, '')) = LOWER($2)`
+    : '';
+  const params = place?.country
+    ? [city, place.country, maxResults]
+    : [city, maxResults];
+  const limitParameter = params.length;
+  const result = await query(
+    `SELECT id, external_id, name, school_type, country, city, address, phone, website,
+            latitude, longitude, source, is_partner, claimed
+     FROM public.schools
+     WHERE status = 'active'
+       AND LOWER(COALESCE(city, '')) = LOWER($1)
+       ${countryFilter}
+     ORDER BY is_partner DESC, name ASC
+     LIMIT $${limitParameter}`,
+    params
+  );
+
+  return result.rows.map((row) => ({
+    id: row.external_id || `local/${row.id}`,
+    name: row.name,
+    type: row.school_type || 'Établissement scolaire',
+    city: row.city || city,
+    country: row.country || place?.country || '',
+    address: row.address || '',
+    website: row.website,
+    phone: row.phone,
+    latitude: row.latitude == null ? null : Number(row.latitude),
+    longitude: row.longitude == null ? null : Number(row.longitude),
+    source: String(row.source || '').toLowerCase() === 'openstreetmap' ? 'OpenStreetMap' : 'Acemia',
+    isPartner: Boolean(row.is_partner),
+    claimed: Boolean(row.claimed)
+  }));
+};
+
 const searchSchools = asyncHandler(async (req, res) => {
   const location = typeof req.query.location === 'string' ? req.query.location.trim() : '';
   if (location.length < 2 || location.length > 120) {
@@ -236,10 +276,50 @@ const searchSchools = asyncHandler(async (req, res) => {
     }
   } catch (error) {
     logger.warn(`School directory provider request failed for "${location}": ${error.message}`);
+    try {
+      const localSchools = await searchLocalSchools(location, place);
+      if (localSchools.length > 0) {
+        const data = {
+          location,
+          resolvedLocation: place?.displayName || place?.city || location,
+          schools: localSchools,
+          attribution: '© OpenStreetMap contributors'
+        };
+        directoryCache.set(cacheKey, data, 300);
+        return res.json({ success: true, data });
+      }
+    } catch (fallbackError) {
+      logger.error(`Local school search fallback failed for "${location}": ${fallbackError.message}`);
+      return res.status(503).json({
+        success: false,
+        error: 'Impossible de consulter le répertoire local des écoles pour le moment.'
+      });
+    }
+
     return res.status(503).json({
       success: false,
-      error: 'Le service cartographique est temporairement indisponible. Réessayez dans quelques instants.'
+      error: 'La recherche des écoles est temporairement indisponible et aucun résultat local n’est enregistré pour cette ville.'
     });
+  }
+
+  if (!place) {
+    try {
+      const localSchools = await searchLocalSchools(location, null);
+      const data = {
+        location,
+        resolvedLocation: location.split(',')[0].trim(),
+        schools: localSchools,
+        attribution: '© OpenStreetMap contributors'
+      };
+      if (localSchools.length > 0) directoryCache.set(cacheKey, data);
+      return res.json({ success: true, data });
+    } catch (error) {
+      logger.error(`Local school search fallback failed for "${location}": ${error.message}`);
+      return res.status(503).json({
+        success: false,
+        error: 'Impossible de consulter le répertoire local des écoles pour le moment.'
+      });
+    }
   }
 
   const osmSchools = place

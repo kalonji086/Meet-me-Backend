@@ -199,76 +199,55 @@ const searchUsers = asyncHandler(async (req, res) => {
   const normalizedQuery = typeof searchQuery === 'string' ? searchQuery.trim() : '';
   const isOnlyContacts = onlyContacts === 'true' || !normalizedQuery;
 
-  const contactIdsQuery = `
-    SELECT contact_id FROM public.contacts WHERE user_id = $1
-    UNION
-    SELECT user_id FROM public.chat_participants
-    WHERE chat_id IN (SELECT chat_id FROM public.chat_participants WHERE user_id = $1)
-    AND user_id != $1
-  `;
+  const contactIdsQuery = 'SELECT contact_id FROM public.contacts WHERE user_id = $1';
 
   if (isOnlyContacts) {
     let sql = `
       SELECT p.id, p.full_name, p.avatar_url, p.status, p.username, p.is_verified
       FROM public.profiles p
       WHERE p.id IN (${contactIdsQuery})
+      AND p.id != $1
       AND p.is_locked = FALSE
       AND p.is_global_admin = FALSE
     `;
     const params = [userId];
 
     if (normalizedQuery) {
-      const emailQuery = normalizedQuery.includes('@') && !normalizedQuery.startsWith('@');
-      const phoneQuery = /^[+\d\s().-]+$/.test(normalizedQuery) && normalizedQuery.replace(/\D/g, '').length >= 5;
+      const phoneDigits = normalizedQuery.replace(/\D/g, '');
+      const phoneQuery = !normalizedQuery.startsWith('@') &&
+        /^[+\d\s().-]+$/.test(normalizedQuery) &&
+        phoneDigits.length >= 7 &&
+        phoneDigits.length <= 15;
 
-      if (emailQuery) {
-        sql += ' AND LOWER(p.email) = LOWER($2)';
-        params.push(normalizedQuery);
-      } else if (phoneQuery) {
+      if (phoneQuery) {
         sql += ` AND regexp_replace(COALESCE(p.phone_number, ''), '[^0-9]', '', 'g') = $2`;
-        params.push(normalizedQuery.replace(/\D/g, ''));
-      } else if (normalizedQuery.startsWith('@')) {
-        sql += ' AND LOWER(p.username) = LOWER($2)';
-        params.push(normalizedQuery.slice(1));
+        params.push(phoneDigits);
       } else {
-        sql += ' AND (LOWER(p.username) = LOWER($2) OR LOWER(p.full_name) LIKE $3)';
-        params.push(normalizedQuery, `%${normalizedQuery.toLowerCase()}%`);
+        sql += ' AND LOWER(p.username) = LOWER($2)';
+        params.push(normalizedQuery.replace(/^@/, '').trim());
       }
     }
 
-    sql += ` ORDER BY p.full_name ASC LIMIT 50`;
+    sql += ` ORDER BY p.full_name ASC LIMIT ${normalizedQuery ? 1 : 50}`;
     const contactsRes = await query(sql, params);
     return res.json({ success: true, data: contactsRes.rows });
   }
 
-  const isEmail = normalizedQuery.includes('@') && !normalizedQuery.startsWith('@');
-  const isPhone = /^[+\d\s().-]+$/.test(normalizedQuery) && normalizedQuery.replace(/\D/g, '').length >= 5;
-  const usernameQuery = normalizedQuery.startsWith('@') ? normalizedQuery.slice(1) : normalizedQuery;
-  let matchCondition;
-  let queryParams;
-
-  if (isEmail) {
-    matchCondition = 'LOWER(email) = LOWER($1)';
-    queryParams = [normalizedQuery, userId];
-  } else if (isPhone) {
-    matchCondition = `regexp_replace(COALESCE(phone_number, ''), '[^0-9]', '', 'g') = $1`;
-    queryParams = [normalizedQuery.replace(/\D/g, ''), userId];
-  } else if (normalizedQuery.startsWith('@')) {
-    matchCondition = 'LOWER(username) = LOWER($1)';
-    queryParams = [usernameQuery, userId];
-  } else {
-    matchCondition = '(LOWER(username) = LOWER($1) OR LOWER(full_name) LIKE $2)';
-    queryParams = [normalizedQuery, `%${normalizedQuery.toLowerCase()}%`, userId];
-  }
-
-  const userIdParameter = queryParams.length;
+  const phoneDigits = normalizedQuery.replace(/\D/g, '');
+  const isPhone = !normalizedQuery.startsWith('@') &&
+    /^[+\d\s().-]+$/.test(normalizedQuery) &&
+    phoneDigits.length >= 7 &&
+    phoneDigits.length <= 15;
+  const matchCondition = isPhone
+    ? `regexp_replace(COALESCE(phone_number, ''), '[^0-9]', '', 'g') = $1`
+    : 'LOWER(username) = LOWER($1)';
+  const lookupValue = isPhone ? phoneDigits : normalizedQuery.replace(/^@/, '').trim();
   const result = await query(
     `SELECT id, full_name, avatar_url, status, username, last_seen, is_verified FROM public.profiles
      WHERE ${matchCondition}
-     AND id != $${userIdParameter} AND is_locked = FALSE AND is_global_admin = FALSE
-     ORDER BY CASE WHEN LOWER(username) = LOWER($1) THEN 0 ELSE 1 END, full_name ASC
-     LIMIT 50`,
-    queryParams
+     AND id != $2 AND is_locked = FALSE AND is_global_admin = FALSE
+     LIMIT 1`,
+    [lookupValue, userId]
   );
   res.json({ success: true, data: result.rows });
 });
@@ -293,15 +272,15 @@ const checkUserByPhone = asyncHandler(async (req, res) => {
      WHERE regexp_replace(COALESCE(phone_number, ''), '[^0-9]', '', 'g') = $1
        AND is_global_admin = FALSE
        AND is_locked = FALSE
-       AND id != $2`,
+     ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END
+     LIMIT 1`,
     [phoneDigits, userId]
   );
 
   if (result.rows.length > 0) {
     const foundUser = result.rows[0];
-    // Ne pas se trouver soi-même
-    if (foundUser.id === userId) {
-        return res.json({ success: true, found: false, isSelf: true });
+    if (String(foundUser.id) === String(userId)) {
+      return res.json({ success: true, found: false, isSelf: true });
     }
     return res.json({ success: true, found: true, user: foundUser });
   }
@@ -312,8 +291,8 @@ const checkUserByPhone = asyncHandler(async (req, res) => {
 const syncContacts = asyncHandler(async (req, res) => {
   const { phoneNumbers } = req.body;
   const result = await query(
-    'SELECT id, full_name, avatar_url, status, phone_number, username, is_verified FROM public.profiles WHERE phone_number = ANY($1) AND is_locked = FALSE AND is_global_admin = FALSE',
-    [phoneNumbers]
+    'SELECT id, full_name, avatar_url, status, phone_number, username, is_verified FROM public.profiles WHERE phone_number = ANY($1) AND id != $2 AND is_locked = FALSE AND is_global_admin = FALSE',
+    [phoneNumbers, req.userId]
   );
   res.json({ success: true, data: result.rows });
 });
@@ -511,7 +490,15 @@ const reportUser = asyncHandler(async (req, res) => {
 });
 
 const addContact = asyncHandler(async (req, res) => {
-  await query('INSERT INTO public.contacts (user_id, contact_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [req.userId, req.body.contactId]);
+  const { contactId } = req.body;
+  if (!contactId || String(contactId) === String(req.userId)) {
+    return res.status(400).json({ success: false, error: 'Vous ne pouvez pas ajouter votre propre profil comme contact.' });
+  }
+
+  await query(
+    'INSERT INTO public.contacts (user_id, contact_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [req.userId, contactId]
+  );
   res.json({ success: true });
 });
 

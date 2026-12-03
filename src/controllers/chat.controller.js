@@ -83,10 +83,11 @@ const createChat = asyncHandler(async (req, res) => {
       error: 'Veuillez fournir au moins un participant',
     });
   }
+  const requestedParticipants = [...new Set(participants.map(String))];
 
   // Pour un chat privé, on vérifie si une conversation existe déjà entre les deux
-  if (type === 'private' && participants.length === 1) {
-    const otherUserId = participants[0];
+  if (type === 'private' && requestedParticipants.length === 1) {
+    const otherUserId = requestedParticipants[0];
 
     const existingChat = await query(
       `SELECT c.id
@@ -94,8 +95,10 @@ const createChat = asyncHandler(async (req, res) => {
        WHERE c.type = 'private'
          AND (SELECT COUNT(*) FROM public.chat_participants WHERE chat_id = c.id) = $3
          AND EXISTS (SELECT 1 FROM public.chat_participants WHERE chat_id = c.id AND user_id = $1)
-         AND EXISTS (SELECT 1 FROM public.chat_participants WHERE chat_id = c.id AND user_id = $2)`,
-      [userId, otherUserId, userId === otherUserId ? 1 : 2]
+         AND EXISTS (SELECT 1 FROM public.chat_participants WHERE chat_id = c.id AND user_id = $2)
+       ORDER BY c.last_message_at DESC NULLS LAST, c.created_at DESC
+       LIMIT 1`,
+      [userId, otherUserId, String(userId) === String(otherUserId) ? 1 : 2]
     );
 
     if (existingChat.rows.length > 0) {
@@ -118,9 +121,9 @@ const createChat = asyncHandler(async (req, res) => {
   const chatId = chatResult.rows[0].id;
 
   // Ajouter les participants
-  const allParticipants = [...new Set([userId, ...participants])];
+  const allParticipants = [...new Set([String(userId), ...requestedParticipants])];
   for (const pId of allParticipants) {
-    const role = pId === userId ? 'admin' : 'member';
+    const role = pId === String(userId) ? 'admin' : 'member';
     await query(
       'INSERT INTO public.chat_participants (chat_id, user_id, role) VALUES ($1, $2, $3)',
       [chatId, pId, role]
@@ -188,7 +191,16 @@ const getMessages = asyncHandler(async (req, res) => {
  */
 const sendMessage = asyncHandler(async (req, res) => {
   const userId = req.userId;
-  const { chat: chatId, content, type = 'text', file_url: fileUrl, fileSize, mimeType, ...metadata } = req.body;
+  const {
+    chat: chatId,
+    content,
+    type = 'text',
+    file_url: fileUrl,
+    fileName,
+    fileSize,
+    mimeType,
+    ...metadata
+  } = req.body;
 
   if (!chatId || !content) {
     return res.status(400).json({
@@ -200,9 +212,11 @@ const sendMessage = asyncHandler(async (req, res) => {
   const clientMessageId = req.body.client_message_id || req.body.metadata?.client_message_id;
   if (typeof clientMessageId === 'string' && clientMessageId.length <= 120) {
     const existingMessage = await query(
-      `SELECT * FROM public.messages
-       WHERE chat_id = $1 AND sender_id = $2
-         AND metadata->>'client_message_id' = $3
+      `SELECT m.*, p.full_name as sender_name, p.avatar_url as sender_avatar
+       FROM public.messages m
+       JOIN public.profiles p ON m.sender_id = p.id
+       WHERE m.chat_id = $1 AND m.sender_id = $2
+         AND m.metadata->>'client_message_id' = $3
        LIMIT 1`,
       [chatId, userId, clientMessageId]
     );
@@ -216,6 +230,10 @@ const sendMessage = asyncHandler(async (req, res) => {
           ...existingMessage.rows[0],
           chat_id: chatId,
         });
+      });
+      socketService.sendToUser(userId, 'new_message', {
+        ...existingMessage.rows[0],
+        chat_id: chatId,
       });
       return res.json({ success: true, data: existingMessage.rows[0] });
     }
@@ -236,7 +254,7 @@ const sendMessage = asyncHandler(async (req, res) => {
       await query(
         `INSERT INTO public.media (user_id, message_id, file_url, file_name, file_size, mime_type, type)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [userId, message.id, fileUrl, content, fileSize, mimeType, type]
+        [userId, message.id, fileUrl, fileName || content, fileSize, mimeType, type]
       );
     } catch (mediaErr) {
       logger.error('Erreur insertion table media:', mediaErr);
@@ -245,15 +263,29 @@ const sendMessage = asyncHandler(async (req, res) => {
 
   // Envoyer une notification push aux autres participants
   const participantsResult = await query(
-    `SELECT p.id, p.push_token, p.full_name as sender_name
+    `SELECT p.id, p.push_token
      FROM public.chat_participants cp
      JOIN public.profiles p ON cp.user_id = p.id
      WHERE cp.chat_id = $1 AND cp.user_id != $2`,
     [chatId, userId]
   );
 
-  const senderResult = await query('SELECT full_name FROM public.profiles WHERE id = $1', [userId]);
+  const senderResult = await query(
+    'SELECT full_name, avatar_url FROM public.profiles WHERE id = $1',
+    [userId]
+  );
   const senderName = senderResult.rows[0]?.full_name || 'Nouveau message';
+  const messageWithSender = {
+    ...message,
+    ...(fileUrl && type !== 'text' ? {
+      file_name: fileName || content,
+      file_size: fileSize ?? null,
+      mime_type: mimeType || null,
+    } : {}),
+    chat_id: chatId,
+    sender_name: senderName,
+    sender_avatar: senderResult.rows[0]?.avatar_url || null,
+  };
 
   for (const row of participantsResult.rows) {
     if (row.push_token) {
@@ -286,15 +318,13 @@ const sendMessage = asyncHandler(async (req, res) => {
   });
 
   participantsResult.rows.forEach((participant) => {
-    socketService.sendToUser(participant.id, 'new_message', {
-      ...message,
-      chat_id: chatId,
-    });
+    socketService.sendToUser(participant.id, 'new_message', messageWithSender);
   });
+  socketService.sendToUser(userId, 'new_message', messageWithSender);
 
   res.status(201).json({
     success: true,
-    data: message,
+    data: messageWithSender,
   });
 });
 

@@ -95,7 +95,7 @@ const authenticateSchoolSession = async (req, res, next) => {
     const principalResult = await query(
       `SELECT id${decoded.principalType === 'staff' ? ', role' : ''}
        FROM public.${principalTable}
-       WHERE id = $1 AND school_id = $2${decoded.principalType === 'staff' ? " AND LOWER(status) IN ('approuve', 'approuvé')" : " AND COALESCE(is_active, TRUE) = TRUE"}`,
+       WHERE id = $1 AND school_id = $2${decoded.principalType === 'staff' ? " AND LOWER(status) IN ('approuve', 'approuvé') AND COALESCE(is_active, TRUE) = TRUE" : " AND COALESCE(is_active, TRUE) = TRUE"}`,
       [decoded.principalId, decoded.schoolId]
     );
     if (principalResult.rows.length === 0) {
@@ -144,7 +144,8 @@ const authenticateSchoolAccess = async (req, res, next) => {
   let result;
   try {
     result = await query(
-      `SELECT sr.id, sr.status AS school_status, sar.status AS staff_status, sar.role AS staff_role
+      `SELECT sr.id, sr.status AS school_status, sar.status AS staff_status,
+              sar.role AS staff_role, COALESCE(sar.is_active, TRUE) AS staff_is_active
        FROM public.school_requests sr
        JOIN public.school_account_requests sar ON sar.school_id = sr.id
        WHERE sr.id = $1 AND sar.id = $2`,
@@ -161,6 +162,9 @@ const authenticateSchoolAccess = async (req, res, next) => {
   if (!approvedStatuses.includes(String(school.staff_status || '').trim().toLowerCase())) {
     return res.status(403).json({ success: false, error: 'Ce compte scolaire n’est plus actif.' });
   }
+  if (!school.staff_is_active) {
+    return res.status(403).json({ success: false, error: 'Ce compte scolaire a été révoqué.' });
+  }
   if (school.staff_role !== decoded.role) {
     return res.status(403).json({ success: false, error: 'Les droits de ce compte scolaire ont changé. Reconnectez-vous.' });
   }
@@ -171,8 +175,98 @@ const authenticateSchoolAccess = async (req, res, next) => {
 };
 
 const authorizeSchoolRoles = (...roles) => (req, res, next) => {
-  if (!req.schoolSession || roles.includes(req.schoolSession.role)) return next();
+  if (!req.schoolSession) return next();
+  if (roles.includes(req.schoolSession.role)) {
+    req.schoolRoleAuthorized = true;
+    return next();
+  }
   return res.status(403).json({ success: false, error: 'Votre rôle ne permet pas cette action.' });
+};
+
+const SCHOOL_STAFF_ROLES = ['directeur', 'prefet', 'enseignant', 'professeur'];
+
+/**
+ * Apply after authenticateSchoolAccess and authorizeSchoolRoles. This only
+ * narrows an already-authorized staff session; it never grants a role/module.
+ */
+const requireSchoolModule = (moduleName) => {
+  if (typeof moduleName !== 'string' || !moduleName.trim()) {
+    throw new TypeError('requireSchoolModule requires a module name');
+  }
+  return async (req, res, next) => {
+    const session = req.schoolSession;
+    if (!session) {
+      if (!req.userId) {
+        return res.status(403).json({ success: false, error: 'Accès réservé au personnel scolaire autorisé.' });
+      }
+      try {
+        const ownedSchool = await query(
+          `SELECT id FROM public.school_requests
+           WHERE user_id = $1 AND LOWER(status) IN ('approuve', 'approuvé')
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [req.userId]
+        );
+        if (!ownedSchool.rows.length) {
+          return res.status(403).json({ success: false, error: 'Accès réservé au promoteur de l’école.' });
+        }
+        return next();
+      } catch (error) {
+        return next(error);
+      }
+    }
+    if (session.principalType !== 'staff' || !SCHOOL_STAFF_ROLES.includes(session.role)) {
+      return res.status(403).json({ success: false, error: 'Accès réservé au personnel scolaire autorisé.' });
+    }
+    if (req.schoolRoleAuthorized !== true) {
+      return res.status(403).json({ success: false, error: 'La vérification du rôle scolaire doit précéder les permissions de module.' });
+    }
+
+    try {
+      const assignment = await query(
+        `SELECT modules FROM public.school_staff_module_assignments
+         WHERE staff_id = $1 AND school_id = $2`,
+        [session.principalId, session.schoolId]
+      );
+      // No row means the role's existing route permissions remain unchanged.
+      if (!assignment.rows.length) return next();
+      if (!Array.isArray(assignment.rows[0].modules) || !assignment.rows[0].modules.includes(moduleName)) {
+        return res.status(403).json({ success: false, error: 'Ce module n’est pas attribué à votre compte scolaire.' });
+      }
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  };
+};
+
+const authorizeDelegatedTask = async (req, res, next) => {
+  const session = req.schoolSession;
+  const taskId = req.params.taskId || req.params.id;
+  if (!session || session.principalType !== 'staff' || !SCHOOL_STAFF_ROLES.includes(session.role)) {
+    return res.status(403).json({ success: false, error: 'Accès réservé au personnel scolaire.' });
+  }
+  if (!taskId) return res.status(400).json({ success: false, error: 'Identifiant de tâche requis.' });
+
+  try {
+    const result = await query(
+      `SELECT t.id, t.school_id, t.assigned_staff_id, t.title, t.description, t.status, t.due_at
+       FROM public.school_task_delegations t
+       JOIN public.school_account_requests sar
+         ON sar.id = t.assigned_staff_id AND sar.school_id = t.school_id
+       WHERE t.id = $1 AND t.school_id = $2 AND t.assigned_staff_id = $3
+         AND LOWER(sar.status) IN ('approuve', 'approuvé')
+         AND COALESCE(sar.is_active, TRUE) = TRUE`,
+      [taskId, session.schoolId, session.principalId]
+    );
+    if (!result.rows.length) {
+      return res.status(404).json({ success: false, error: 'Tâche déléguée introuvable pour ce compte scolaire.' });
+    }
+    req.delegatedSchoolTask = result.rows[0];
+    return next();
+  } catch (error) {
+    return next(error);
+  }
 };
 
 /**
@@ -274,6 +368,8 @@ module.exports = {
   authenticateSchoolSession,
   authenticateSchoolAccess,
   authorizeSchoolRoles,
+  requireSchoolModule,
+  authorizeDelegatedTask,
   isAdmin,
   rateLimitAuth,
   checkChatParticipation

@@ -625,6 +625,13 @@ CREATE TABLE IF NOT EXISTS public.market_messages (
   conversation_id UUID NOT NULL REFERENCES public.market_conversations(id) ON DELETE CASCADE,
   sender_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   content TEXT NOT NULL CHECK (char_length(trim(content)) > 0),
+  type TEXT NOT NULL DEFAULT 'text',
+  file_url TEXT,
+  file_name TEXT,
+  file_size BIGINT,
+  mime_type TEXT,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  likes UUID[] NOT NULL DEFAULT '{}'::uuid[],
   created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 

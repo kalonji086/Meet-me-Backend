@@ -114,6 +114,7 @@ router.get('/chats', marketController.getBusinessChats);
 router.post('/conversations', marketController.createMarketConversation);
 router.get('/conversations/:conversationId/messages', marketController.getMarketMessages);
 router.post('/conversations/:conversationId/messages', marketController.sendMarketMessage);
+router.post('/conversations/:conversationId/messages/:messageId/like', marketController.toggleMarketMessageLike);
 
 /**
  * @route   GET /api/market/documents

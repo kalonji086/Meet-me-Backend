@@ -59,6 +59,26 @@ const runMigrations = async () => {
       logger.info('✅ Migration School Directory terminée');
     }
 
+    const schoolFeatureMigrations = [
+      ['migration_school_promoter_access.sql', 'School Promoter Access'],
+      ['migration_school_lesson_preparations.sql', 'School Lesson Preparations'],
+      ['migration_school_bulletins_certificates.sql', 'School Bulletins and Certificates'],
+      ['migration_school_canteen_transport.sql', 'School Canteen and Transport']
+    ];
+    for (const [fileName, label] of schoolFeatureMigrations) {
+      const migrationPath = path.join(__dirname, '..', '..', 'scripts', fileName);
+      if (!fs.existsSync(migrationPath)) continue;
+      await pool.query(fs.readFileSync(migrationPath, 'utf8'));
+      logger.info(`✅ Migration ${label} terminée`);
+    }
+
+    const marketChatSqlPath = path.join(__dirname, '..', '..', 'scripts', 'migration_market_chat_media.sql');
+    if (fs.existsSync(marketChatSqlPath)) {
+      const marketChatSql = fs.readFileSync(marketChatSqlPath, 'utf8');
+      await pool.query(marketChatSql);
+      logger.info('✅ Migration Market Chat terminée');
+    }
+
     // Initialisation des tables admin et du compte admin principal
     const adminController = require('../controllers/admin.controller');
     await adminController.ensureAdminTables();

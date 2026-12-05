@@ -102,6 +102,31 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 
   const business = businessRes.rows[0];
   const bId = business.id;
+  const activityTrendPromise = business.category === 'Boutique'
+    ? query(
+      `WITH days AS (
+         SELECT generate_series(CURRENT_DATE - INTERVAL '6 days', CURRENT_DATE, INTERVAL '1 day')::date AS day
+       )
+       SELECT TO_CHAR(days.day, 'YYYY-MM-DD') AS day, COUNT(o.created_at)::int AS count
+       FROM days
+       LEFT JOIN public.market_orders o
+         ON o.business_id = $1 AND o.created_at::date = days.day
+       GROUP BY days.day
+       ORDER BY days.day`,
+      [bId]
+    )
+    : query(
+      `WITH days AS (
+         SELECT generate_series(CURRENT_DATE - INTERVAL '6 days', CURRENT_DATE, INTERVAL '1 day')::date AS day
+       )
+       SELECT TO_CHAR(days.day, 'YYYY-MM-DD') AS day, COUNT(r.created_at)::int AS count
+       FROM days
+       LEFT JOIN public.market_requests r
+         ON r.business_id = $1 AND r.created_at::date = days.day
+       GROUP BY days.day
+       ORDER BY days.day`,
+      [bId]
+    );
 
   // 1. Stats de base
   const postsCountPromise = query('SELECT COUNT(*) FROM public.market_posts WHERE business_id = $1', [bId]);
@@ -125,29 +150,31 @@ const getDashboardStats = asyncHandler(async (req, res) => {
   const inventoryPromise = business.category === 'Boutique'
     ? query('SELECT * FROM public.market_inventory WHERE business_id = $1 ORDER BY item_name ASC LIMIT 20', [bId])
     : Promise.resolve({ rows: [] });
+  const pendingActivityPromise = business.category === 'Boutique'
+    ? query("SELECT COUNT(*)::int AS count FROM public.market_orders WHERE business_id = $1 AND status = 'pending'", [bId])
+    : query("SELECT COUNT(*)::int AS count FROM public.market_requests WHERE business_id = $1 AND status = 'pending'", [bId]);
 
   // Exécuter tout en parallèle pour la performance maximale
   const [
     postsRes, reviewsRes, avgRes, followersRes,
-    ordersRes, requestsRes, invRes
+    ordersRes, requestsRes, invRes, activityTrendRes, pendingActivityRes
   ] = await Promise.all([
     postsCountPromise, reviewsCountPromise, avgRatingPromise, followersCountPromise,
-    latestOrdersPromise, latestRequestsPromise, inventoryPromise
+    latestOrdersPromise, latestRequestsPromise, inventoryPromise, activityTrendPromise,
+    pendingActivityPromise
   ]);
 
   let specificStats = {};
 
   if (business.category === 'Boutique') {
-    const pendingCount = ordersRes.rows.filter(o => o.status === 'pending').length;
     const totalSales = await query('SELECT SUM(total_amount) FROM public.market_orders WHERE business_id = $1 AND status = \'delivered\'', [bId]);
     specificStats = {
-      pendingOrders: pendingCount,
+      pendingOrders: pendingActivityRes.rows[0].count,
       totalSales: parseFloat(totalSales.rows[0].sum || 0)
     };
   } else {
-    const pendingCount = requestsRes.rows.filter(r => r.status === 'pending').length;
     specificStats = {
-      pendingRequests: pendingCount
+      pendingRequests: pendingActivityRes.rows[0].count
     };
   }
 
@@ -165,6 +192,7 @@ const getDashboardStats = asyncHandler(async (req, res) => {
         reviews: parseInt(reviewsRes.rows[0].count),
         rating: parseFloat(avgRes.rows[0].avg || 0),
         followers: parseInt(followersRes.rows[0].count),
+        activityTrend: activityTrendRes.rows,
         ...specificStats
       }
     }
@@ -643,12 +671,36 @@ const getMarketMessages = asyncHandler(async (req, res) => {
 const sendMarketMessage = asyncHandler(async (req, res) => {
   const userId = req.userId;
   const { conversationId } = req.params;
+  const allowedTypes = new Set(['text', 'image', 'audio', 'file']);
+  const type = typeof req.body.type === 'string' ? req.body.type.toLowerCase() : 'text';
+  const fileUrl = typeof req.body.file_url === 'string' ? req.body.file_url.trim() : '';
   const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
-  if (!content) return res.status(400).json({ success: false, error: 'Le message ne peut pas être vide.' });
-  if (content.length > 4000) return res.status(400).json({ success: false, error: 'Le message est trop long.' });
+  const fileName = typeof req.body.file_name === 'string' ? req.body.file_name.trim().slice(0, 255) : '';
+  const mimeType = typeof req.body.mime_type === 'string' ? req.body.mime_type.trim().slice(0, 180) : '';
+  const fileSize = Number.isSafeInteger(Number(req.body.file_size)) && Number(req.body.file_size) >= 0
+    ? Number(req.body.file_size)
+    : null;
+  const metadata = req.body.metadata && typeof req.body.metadata === 'object' && !Array.isArray(req.body.metadata)
+    ? req.body.metadata
+    : {};
+
+  if (!allowedTypes.has(type)) {
+    return res.status(400).json({ success: false, error: 'Type de message Market non pris en charge.' });
+  }
+  if (type !== 'text' && !fileUrl) {
+    return res.status(400).json({ success: false, error: 'Le fichier du message est requis.' });
+  }
+  const isHttpFileUrl = /^https?:\/\/[^/]+/i.test(fileUrl);
+  const isLocalFilePath = /^\/(?!\/)/.test(fileUrl);
+  if (fileUrl && (fileUrl.length > 2048 || (!isHttpFileUrl && !isLocalFilePath))) {
+    return res.status(400).json({ success: false, error: 'Adresse de fichier Market invalide.' });
+  }
+  const messageContent = content || (type === 'image' ? 'Photo' : type === 'audio' ? 'Message vocal' : fileName || 'Pièce jointe');
+  if (!messageContent) return res.status(400).json({ success: false, error: 'Le message ne peut pas être vide.' });
+  if (messageContent.length > 4000) return res.status(400).json({ success: false, error: 'Le message est trop long.' });
 
   const access = await query(
-    `SELECT c.id FROM public.market_conversations c
+    `SELECT c.id, c.customer_id, b.user_id FROM public.market_conversations c
      JOIN public.market_businesses b ON b.id = c.business_id
      WHERE c.id = $1 AND (c.customer_id = $2 OR b.user_id = $2)`,
     [conversationId, userId]
@@ -656,12 +708,64 @@ const sendMarketMessage = asyncHandler(async (req, res) => {
   if (access.rows.length === 0) return res.status(403).json({ success: false, error: 'Accès refusé à cette conversation Market.' });
 
   const message = await query(
-    `INSERT INTO public.market_messages (conversation_id, sender_id, content)
-     VALUES ($1, $2, $3) RETURNING *`,
-    [conversationId, userId, content]
+    `INSERT INTO public.market_messages
+       (conversation_id, sender_id, content, type, file_url, file_name, file_size, mime_type, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+     RETURNING *`,
+    [conversationId, userId, messageContent, type, fileUrl || null, fileName || null, fileSize, mimeType || null, JSON.stringify(metadata)]
   );
   await query('UPDATE public.market_conversations SET updated_at = NOW() WHERE id = $1', [conversationId]);
-  res.status(201).json({ success: true, data: message.rows[0] });
+  const sender = await query('SELECT full_name, avatar_url FROM public.profiles WHERE id = $1', [userId]);
+  const responseMessage = {
+    ...message.rows[0],
+    full_name: sender.rows[0]?.full_name || '',
+    avatar_url: sender.rows[0]?.avatar_url || null,
+  };
+  const recipientId = String(access.rows[0].customer_id) === String(userId)
+    ? access.rows[0].user_id
+    : access.rows[0].customer_id;
+  const socketService = require('../services/socket.service');
+  socketService.sendToUser(recipientId, 'market:new_message', {
+    conversationId,
+    message: responseMessage,
+  });
+  res.status(201).json({ success: true, data: responseMessage });
+});
+
+const toggleMarketMessageLike = asyncHandler(async (req, res) => {
+  const userId = req.userId;
+  const { conversationId, messageId } = req.params;
+  const result = await query(
+    `UPDATE public.market_messages m
+     SET likes = CASE
+       WHEN $2::uuid = ANY(COALESCE(m.likes, '{}'::uuid[])) THEN array_remove(m.likes, $2::uuid)
+       ELSE array_append(COALESCE(m.likes, '{}'::uuid[]), $2::uuid)
+     END
+     WHERE m.id = $1 AND m.conversation_id = $3
+       AND EXISTS (
+         SELECT 1 FROM public.market_conversations c
+         JOIN public.market_businesses b ON b.id = c.business_id
+         WHERE c.id = m.conversation_id AND (c.customer_id = $2 OR b.user_id = $2)
+       )
+     RETURNING m.likes`,
+    [messageId, userId, conversationId]
+  );
+  if (result.rows.length === 0) {
+    return res.status(404).json({ success: false, error: 'Message Market introuvable.' });
+  }
+
+  const participants = await query(
+    `SELECT c.customer_id, b.user_id FROM public.market_conversations c
+     JOIN public.market_businesses b ON b.id = c.business_id WHERE c.id = $1`,
+    [conversationId]
+  );
+  const recipientId = String(participants.rows[0].customer_id) === String(userId)
+    ? participants.rows[0].user_id
+    : participants.rows[0].customer_id;
+  const likes = result.rows[0].likes || [];
+  const socketService = require('../services/socket.service');
+  socketService.sendToUser(recipientId, 'market:message_reaction', { conversationId, messageId, likes });
+  res.json({ success: true, data: { likes } });
 });
 
 /**
@@ -718,6 +822,7 @@ module.exports = {
   createMarketConversation,
   getMarketMessages,
   sendMarketMessage,
+  toggleMarketMessageLike,
   getDocuments,
   uploadDocument,
   getPostComments,

@@ -670,6 +670,19 @@ const getSchoolReports = asyncHandler(async (req, res) => {
   if (!school) return res.status(403).json({ success: false, error: 'École introuvable' });
 
   const { reportType, startDate, endDate } = req.query;
+  const isValidDate = (value) => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsedDate = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === value;
+  };
+  if (
+    (startDate && !isValidDate(startDate)) ||
+    (endDate && !isValidDate(endDate)) ||
+    (startDate && endDate && startDate > endDate)
+  ) {
+    return res.status(400).json({ success: false, error: 'La période du rapport est invalide.' });
+  }
+  const reportParams = [school.id, startDate || null, endDate || null];
   if (
     req.schoolSession?.role === 'prefet' &&
     !['academic_performance', 'attendance_summary'].includes(reportType)
@@ -690,12 +703,16 @@ const getSchoolReports = asyncHandler(async (req, res) => {
           ROUND(MAX(g.score), 2) as max_score
         FROM public.school_classes c
         LEFT JOIN public.school_students s ON c.id = s.class_id AND s.school_id = $1
-        LEFT JOIN public.school_grades g ON s.id = g.student_id
+        LEFT JOIN public.school_evaluations e
+          ON e.school_id = $1
+         AND ($2::date IS NULL OR e.evaluation_date >= $2::date)
+         AND ($3::date IS NULL OR e.evaluation_date <= $3::date)
+        LEFT JOIN public.school_grades g ON s.id = g.student_id AND g.evaluation_id = e.id
         WHERE c.school_id = $1
         GROUP BY c.id, c.name
         ORDER BY c.name
       `;
-      const performanceResult = await query(performanceQuery, [school.id]);
+      const performanceResult = await query(performanceQuery, reportParams);
 
       // Top performers
       const topPerformersQuery = `
@@ -705,13 +722,19 @@ const getSchoolReports = asyncHandler(async (req, res) => {
         FROM public.school_students s
         LEFT JOIN public.school_classes c ON s.class_id = c.id
         LEFT JOIN public.school_grades g ON s.id = g.student_id
+        LEFT JOIN public.school_evaluations e
+          ON e.id = g.evaluation_id
+         AND e.school_id = $1
+         AND ($2::date IS NULL OR e.evaluation_date >= $2::date)
+         AND ($3::date IS NULL OR e.evaluation_date <= $3::date)
         WHERE s.school_id = $1 AND g.score IS NOT NULL
+          AND e.id IS NOT NULL
         GROUP BY s.id, s.full_name, c.name
         HAVING COUNT(g.id) >= 3
         ORDER BY average_score DESC
         LIMIT 10
       `;
-      const topPerformers = await query(topPerformersQuery, [school.id]);
+      const topPerformers = await query(topPerformersQuery, reportParams);
 
       return res.json({
         success: true,
@@ -734,6 +757,8 @@ const getSchoolReports = asyncHandler(async (req, res) => {
           SUM(amount_due - amount_paid) as total_balance
         FROM public.school_fees
         WHERE school_id = $1
+          AND ($2::date IS NULL OR created_at >= $2::date)
+          AND ($3::date IS NULL OR created_at < ($3::date + INTERVAL '1 day'))
 
         UNION ALL
 
@@ -745,8 +770,10 @@ const getSchoolReports = asyncHandler(async (req, res) => {
           0 as total_balance
         FROM public.school_payments
         WHERE school_id = $1 AND status = 'completed'
+          AND ($2::date IS NULL OR COALESCE(payment_date, created_at) >= $2::date)
+          AND ($3::date IS NULL OR COALESCE(payment_date, created_at) < ($3::date + INTERVAL '1 day'))
       `;
-      const financialResult = await query(financialQuery, [school.id]);
+      const financialResult = await query(financialQuery, reportParams);
 
       // Détails des paiements récents
       const recentPaymentsQuery = `
@@ -754,10 +781,12 @@ const getSchoolReports = asyncHandler(async (req, res) => {
         FROM public.school_payments p
         JOIN public.school_students s ON p.student_id = s.id
         WHERE p.school_id = $1
-        ORDER BY p.created_at DESC
+          AND ($2::date IS NULL OR COALESCE(p.payment_date, p.created_at) >= $2::date)
+          AND ($3::date IS NULL OR COALESCE(p.payment_date, p.created_at) < ($3::date + INTERVAL '1 day'))
+        ORDER BY COALESCE(p.payment_date, p.created_at) DESC
         LIMIT 20
       `;
-      const recentPayments = await query(recentPaymentsQuery, [school.id]);
+      const recentPayments = await query(recentPaymentsQuery, reportParams);
 
       return res.json({
         success: true,
@@ -780,11 +809,12 @@ const getSchoolReports = asyncHandler(async (req, res) => {
           ROUND(SUM(CASE WHEN status IN ('present', 'late') THEN 1 ELSE 0 END)::decimal / COUNT(*) * 100, 1) as presence_rate
         FROM public.school_attendance
         WHERE school_id = $1
+          AND ($2::date IS NULL OR date >= $2::date)
+          AND ($3::date IS NULL OR date <= $3::date)
         GROUP BY DATE_TRUNC('month', date)
         ORDER BY month DESC
-        LIMIT 6
       `;
-      const attendanceSummary = await query(attendanceSummaryQuery, [school.id]);
+      const attendanceSummary = await query(attendanceSummaryQuery, reportParams);
 
       return res.json({
         success: true,

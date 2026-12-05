@@ -558,7 +558,7 @@ const getAnalytics = asyncHandler(async (req, res) => {
       FROM generate_series(now() - interval '6 days', now(), '1 day') d
     )
     SELECT
-      days.day,
+      TO_CHAR(days.day, 'DD/MM') AS label,
       (SELECT COUNT(*) FROM public.job_views jv JOIN public.job_postings jp ON jv.job_id = jp.id WHERE jp.employer_id = $1 AND date_trunc('day', jv.viewed_at)::date = days.day) as views,
       (SELECT COUNT(*) FROM public.job_applications ja JOIN public.job_postings jp ON ja.job_id = jp.id WHERE jp.employer_id = $1 AND date_trunc('day', ja.applied_at)::date = days.day) as apps
     FROM days
@@ -578,6 +578,7 @@ const getAnalytics = asyncHandler(async (req, res) => {
   const stats = {
     totalViews: parseInt(totalViewsRes.rows[0]?.total || 0),
     totalApplications: parseInt(totalAppsRes.rows[0]?.total || 0),
+    dailyLabels: dailyStatsRes.rows.map((row) => row.label),
     dailyViews,
     dailyApplications: dailyApps,
     categories

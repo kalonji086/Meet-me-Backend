@@ -485,6 +485,20 @@ const getSchoolDashboardData = asyncHandler(async (req, res) => {
   const studentsCount = await query('SELECT COUNT(*) FROM public.school_students WHERE school_id = $1', [school.id]);
   const classesCount = await query('SELECT COUNT(*) FROM public.school_classes WHERE school_id = $1', [school.id]);
   const revenueSum = await query("SELECT SUM(amount_paid) FROM public.school_fees WHERE school_id = $1", [school.id]);
+  const attendanceTrend = await query(
+    `WITH days AS (
+       SELECT generate_series(CURRENT_DATE - INTERVAL '6 days', CURRENT_DATE, INTERVAL '1 day')::date AS day
+     )
+     SELECT TO_CHAR(days.day, 'YYYY-MM-DD') AS day,
+            COUNT(a.date)::int AS total,
+            COUNT(a.date) FILTER (WHERE LOWER(a.status) = 'absent')::int AS absent
+     FROM days
+     LEFT JOIN public.school_attendance a
+       ON a.school_id = $1 AND a.date::date = days.day
+     GROUP BY days.day
+     ORDER BY days.day`,
+    [school.id]
+  );
 
   res.json({
     success: true,
@@ -493,7 +507,8 @@ const getSchoolDashboardData = asyncHandler(async (req, res) => {
       totalStudents: parseInt(studentsCount.rows[0].count) || 0,
       totalTeachers: school.total_teachers || 0,
       totalClasses: parseInt(classesCount.rows[0].count) || 0,
-      monthlyRevenue: (revenueSum.rows[0].sum || 0) + ' $'
+      monthlyRevenue: (revenueSum.rows[0].sum || 0) + ' $',
+      attendanceTrend: attendanceTrend.rows
     }
   });
 });
@@ -765,7 +780,7 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
     return res.status(404).json({ success: false, error: 'Personnel introuvable.' });
   }
 
-  const [classes, schedules, studentsCount, attendanceStats] = await Promise.all([
+  const [classes, schedules, studentsCount, attendanceStats, attendanceTrend, moduleAssignment] = await Promise.all([
     query(`SELECT id, name, level FROM public.school_classes
            WHERE school_id = $1 AND (staff_id = $2 OR $3 IN ('directeur', 'prefet')) ORDER BY name`,
     [session.schoolId, session.principalId, session.role]),
@@ -777,6 +792,10 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
              ))
            ORDER BY sch.day_of_week, sch.start_time LIMIT 30`,
     [session.schoolId, session.role, session.principalId]),
+    query(
+      'SELECT modules FROM public.school_staff_module_assignments WHERE school_id = $1 AND staff_id = $2',
+      [session.schoolId, session.principalId]
+    )
     query(`SELECT COUNT(*)::int AS count FROM public.school_students s
            WHERE s.school_id = $1 AND s.is_active = TRUE
              AND ($2 IN ('directeur', 'prefet') OR s.class_id IN (
@@ -789,6 +808,21 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
              AND ($2 IN ('directeur', 'prefet') OR a.class_id IN (
                SELECT id FROM public.school_classes WHERE school_id = $1 AND staff_id = $3
              ))`,
+    [session.schoolId, session.role, session.principalId]),
+    query(`WITH days AS (
+             SELECT generate_series(CURRENT_DATE - INTERVAL '6 days', CURRENT_DATE, INTERVAL '1 day')::date AS day
+           )
+           SELECT TO_CHAR(days.day, 'YYYY-MM-DD') AS day,
+                  COUNT(a.date)::int AS total,
+                  COUNT(a.date) FILTER (WHERE LOWER(a.status) = 'absent')::int AS absent
+           FROM days
+           LEFT JOIN public.school_attendance a
+             ON a.school_id = $1 AND a.date::date = days.day
+             AND ($2 IN ('directeur', 'prefet') OR a.class_id IN (
+               SELECT id FROM public.school_classes WHERE school_id = $1 AND staff_id = $3
+             ))
+           GROUP BY days.day
+           ORDER BY days.day`,
     [session.schoolId, session.role, session.principalId])
   ]);
 
@@ -796,10 +830,15 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
     success: true,
     data: {
       type: 'staff', staff: staffResult.rows[0], classes: classes.rows, schedules: schedules.rows,
+      moduleAssignment: {
+        customized: moduleAssignment.rows.length > 0,
+        modules: moduleAssignment.rows[0]?.modules || null
+      },
       stats: {
         totalStudents: studentsCount.rows[0].count || 0,
         attendanceRecords: attendanceStats.rows[0].total || 0,
-        absences: attendanceStats.rows[0].absent || 0
+        absences: attendanceStats.rows[0].absent || 0,
+        attendanceTrend: attendanceTrend.rows
       }
     }
   });
@@ -819,6 +858,7 @@ const loginByCode = asyncHandler(async (req, res) => {
     FROM public.school_account_requests sar
     JOIN public.school_requests sr ON sar.school_id = sr.id
     WHERE sar.generated_code = $1 AND sar.status = 'approuve'
+      AND COALESCE(sar.is_active, TRUE) = TRUE
   `, [code]);
 
   if (staffCheck.rows.length > 0) {
@@ -1203,7 +1243,7 @@ const getSchedules = asyncHandler(async (req, res) => {
     FROM public.school_schedules sch
     JOIN public.school_classes c ON sch.class_id = c.id
     WHERE sch.school_id = $1
-      AND ($2::uuid IS NULL OR c.staff_id = $2)
+      AND ($2::uuid IS NULL OR c.staff_id = $2 OR sch.teacher_id = $2)
     ORDER BY sch.day_of_week, sch.start_time
   `, [school.id, req.schoolSession && ['enseignant', 'professeur'].includes(req.schoolSession.role) ? req.schoolSession.principalId : null]);
 

@@ -792,10 +792,6 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
              ))
            ORDER BY sch.day_of_week, sch.start_time LIMIT 30`,
     [session.schoolId, session.role, session.principalId]),
-    query(
-      'SELECT modules FROM public.school_staff_module_assignments WHERE school_id = $1 AND staff_id = $2',
-      [session.schoolId, session.principalId]
-    )
     query(`SELECT COUNT(*)::int AS count FROM public.school_students s
            WHERE s.school_id = $1 AND s.is_active = TRUE
              AND ($2 IN ('directeur', 'prefet') OR s.class_id IN (
@@ -823,7 +819,11 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
              ))
            GROUP BY days.day
            ORDER BY days.day`,
-    [session.schoolId, session.role, session.principalId])
+    [session.schoolId, session.role, session.principalId]),
+    query(
+      'SELECT modules FROM public.school_staff_module_assignments WHERE school_id = $1 AND staff_id = $2',
+      [session.schoolId, session.principalId]
+    )
   ]);
 
   res.json({

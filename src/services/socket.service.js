@@ -4,6 +4,9 @@ const config = require('../../config/config');
 const notificationService = require('./notification.service');
 const jwt = require('jsonwebtoken');
 const deviceSessionService = require('./device-session.service');
+const { ensureSchoolParentLinks } = require('../utils/schoolParentLinks');
+
+const SCHOOL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const ADMIN_NOTIFICATION_EVENTS = new Set([
   'admin:new_audit',
@@ -64,6 +67,20 @@ class SocketService {
       // Authentification du socket
       socket.on('authenticate', async (data) => {
         await this.handleAuthentication(socket, data);
+      });
+
+      socket.on('authenticate_school_session', async (data) => {
+        await this.handleSchoolSessionAuthentication(socket, data);
+      });
+      socket.on('school:join_group', async (data) => {
+        await this.handleSchoolGroupJoin(socket, data);
+      });
+      socket.on('school:leave_group', (data) => {
+        const groupId = data?.groupId;
+        if (SCHOOL_UUID_PATTERN.test(String(groupId || ''))) socket.leave(`school:group:${groupId}`);
+      });
+      socket.on('school:typing', async (data) => {
+        await this.handleSchoolTyping(socket, data);
       });
 
       // Rejoindre une conversation
@@ -130,6 +147,180 @@ class SocketService {
       socket.on('error', (error) => {
         logger.error('Erreur Socket.IO:', error);
       });
+    });
+  }
+
+  async handleSchoolSessionAuthentication(socket, data) {
+    try {
+      if (typeof data?.token !== 'string') {
+        socket.emit('school:authentication_error', { error: 'Session scolaire manquante.' });
+        return;
+      }
+      const decoded = jwt.verify(data.token, config.jwt.secret);
+      if (!decoded.schoolSession || !SCHOOL_UUID_PATTERN.test(String(decoded.schoolId || '')) ||
+          !SCHOOL_UUID_PATTERN.test(String(decoded.principalId || ''))) {
+        socket.emit('school:authentication_error', { error: 'Session scolaire invalide.' });
+        socket.disconnect(true);
+        return;
+      }
+      const approved = await query(
+        `SELECT id FROM public.school_requests
+         WHERE id = $1 AND LOWER(status) IN ('approuve', 'approuvé')`,
+        [decoded.schoolId]
+      );
+      if (!approved.rows.length) {
+        socket.emit('school:authentication_error', { error: 'École non approuvée.' });
+        socket.disconnect(true);
+        return;
+      }
+      const table = decoded.principalType === 'student' ? 'school_students'
+        : decoded.principalType === 'parent' ? 'school_parent_accounts'
+          : decoded.principalType === 'staff' ? 'school_account_requests' : null;
+      if (!table) {
+        socket.emit('school:authentication_error', { error: 'Profil scolaire invalide.' });
+        socket.disconnect(true);
+        return;
+      }
+      const roleFilter = decoded.principalType === 'staff'
+        ? " AND LOWER(status) IN ('approuve', 'approuvé') AND COALESCE(is_active, TRUE) = TRUE"
+        : ' AND COALESCE(is_active, TRUE) = TRUE';
+      const principal = await query(
+        `SELECT id${decoded.principalType === 'staff' ? ', role' : ''}
+         FROM public.${table} WHERE id = $1 AND school_id = $2${roleFilter}`,
+        [decoded.principalId, decoded.schoolId]
+      );
+      if (!principal.rows.length || (decoded.principalType === 'staff' && principal.rows[0].role !== decoded.role)) {
+        socket.emit('school:authentication_error', { error: 'Compte scolaire inactif.' });
+        socket.disconnect(true);
+        return;
+      }
+      if (decoded.principalType === 'parent') {
+        await ensureSchoolParentLinks();
+        const linked = await query(
+          `SELECT 1 FROM public.school_parent_students ps
+           JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+           WHERE ps.school_id = $1 AND ps.parent_id = $2 AND COALESCE(s.is_active, TRUE) = TRUE
+           LIMIT 1`,
+          [decoded.schoolId, decoded.principalId]
+        );
+        if (!linked.rows.length) {
+          socket.emit('school:authentication_error', { error: 'Aucun enfant actif rattaché à ce compte.' });
+          socket.disconnect(true);
+          return;
+        }
+      }
+      socket.data.schoolPrincipal = {
+        schoolId: decoded.schoolId,
+        principalType: decoded.principalType,
+        principalId: decoded.principalId,
+        role: decoded.role
+      };
+      socket.join(`school:${decoded.schoolId}`);
+      socket.emit('school:authenticated', { success: true });
+    } catch (error) {
+      logger.error('Erreur d’authentification de session scolaire Socket.IO:', error);
+      socket.emit('school:authentication_error', { error: 'Erreur d’authentification scolaire.' });
+      socket.disconnect(true);
+    }
+  }
+
+  async handleSchoolGroupJoin(socket, data) {
+    const groupId = data?.groupId;
+    if (!SCHOOL_UUID_PATTERN.test(String(groupId || ''))) {
+      socket.emit('school:error', { error: 'Session scolaire ou groupe invalide.' });
+      return;
+    }
+    try {
+      let principal = socket.data?.schoolPrincipal;
+      if (!principal) {
+        const userId = this.connectedUsers.get(socket.id);
+        if (!userId) {
+          socket.emit('school:error', { error: 'Session scolaire ou groupe invalide.' });
+          return;
+        }
+        const ownedSchool = await query(
+          `SELECT id FROM public.school_requests
+           WHERE user_id = $1 AND LOWER(status) IN ('approuve', 'approuvé')
+           ORDER BY created_at DESC LIMIT 1`,
+          [userId]
+        );
+        if (!ownedSchool.rows.length) {
+          socket.emit('school:error', { error: 'Accès réservé au promoteur de l’établissement.' });
+          return;
+        }
+        principal = {
+          schoolId: ownedSchool.rows[0].id,
+          principalType: 'promoter',
+          principalId: userId,
+          role: 'promoter'
+        };
+        socket.data.schoolPrincipal = principal;
+      }
+      const group = await query(
+        `SELECT class_id FROM public.school_communication_groups
+         WHERE id = $1 AND school_id = $2`,
+        [groupId, principal.schoolId]
+      );
+      const classId = group.rows[0]?.class_id;
+      if (!classId) {
+        socket.emit('school:error', { error: 'Groupe introuvable.' });
+        return;
+      }
+      let membership;
+      if (principal.principalType === 'student') {
+        membership = await query(
+          `SELECT 1 FROM public.school_students
+           WHERE id = $1 AND school_id = $2 AND class_id = $3 AND COALESCE(is_active, TRUE) = TRUE`,
+          [principal.principalId, principal.schoolId, classId]
+        );
+      } else if (principal.principalType === 'parent') {
+        membership = await query(
+          `SELECT 1 FROM public.school_parent_students ps
+           JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+           WHERE ps.school_id = $1 AND ps.parent_id = $2 AND s.class_id = $3
+             AND COALESCE(s.is_active, TRUE) = TRUE LIMIT 1`,
+          [principal.schoolId, principal.principalId, classId]
+        );
+      } else if (principal.principalType === 'staff') {
+        const moduleAccess = await query(
+          `SELECT modules FROM public.school_staff_module_assignments
+           WHERE school_id = $1 AND staff_id = $2`,
+          [principal.schoolId, principal.principalId]
+        );
+        if (moduleAccess.rows.length &&
+            (!Array.isArray(moduleAccess.rows[0].modules) || !moduleAccess.rows[0].modules.includes('school-groups'))) {
+          socket.emit('school:error', { error: 'Le module Groupe n’est pas attribué à votre compte.' });
+          return;
+        }
+        membership = principal.role === 'directeur' || principal.role === 'prefet'
+          ? await query('SELECT 1 FROM public.school_classes WHERE id = $1 AND school_id = $2', [classId, principal.schoolId])
+          : await query(
+            'SELECT 1 FROM public.school_classes WHERE id = $1 AND school_id = $2 AND staff_id = $3',
+            [classId, principal.schoolId, principal.principalId]
+          );
+      }
+      if (!membership?.rows.length) {
+        socket.emit('school:error', { error: 'Accès refusé à ce groupe de classe.' });
+        return;
+      }
+      socket.join(`school:group:${groupId}`);
+      socket.emit('school:group_joined', { groupId });
+    } catch (error) {
+      logger.error('Erreur de connexion au groupe scolaire:', error);
+      socket.emit('school:error', { error: 'Impossible de rejoindre ce groupe.' });
+    }
+  }
+
+  async handleSchoolTyping(socket, data) {
+    const principal = socket.data?.schoolPrincipal;
+    const groupId = data?.groupId;
+    if (!principal || !SCHOOL_UUID_PATTERN.test(String(groupId || '')) ||
+        !socket.rooms.has(`school:group:${groupId}`)) return;
+    socket.to(`school:group:${groupId}`).emit('school:typing', {
+      groupId,
+      principalType: principal.principalType,
+      principalId: principal.principalId,
+      active: Boolean(data.active)
     });
   }
 
@@ -768,6 +959,18 @@ class SocketService {
    */
   sendToChat(chatId, event, data) {
     this.io.to(`chat:${chatId}`).emit(event, data);
+  }
+
+  sendToSchoolGroup(groupId, event, data) {
+    if (!this.io) return false;
+    this.io.to(`school:group:${groupId}`).emit(event, data);
+    return true;
+  }
+
+  broadcastSchool(schoolId, event, data) {
+    if (!this.io) return false;
+    this.io.to(`school:${schoolId}`).emit(event, data);
+    return true;
   }
 
   /**

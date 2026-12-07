@@ -6,10 +6,15 @@ const schoolAccessController = require('../controllers/schoolAccess.controller')
 const schoolBulletinsController = require('../controllers/school.bulletins.controller');
 const schoolCanteenTransportController = require('../controllers/school.canteen-transport.controller');
 const schoolLessonPreparationController = require('../controllers/schoolLessonPreparation.controller');
+const schoolLibraryController = require('../controllers/schoolLibrary.controller');
+const schoolCommunityController = require('../controllers/schoolCommunity.controller');
+const schoolTransferController = require('../controllers/schoolTransfer.controller');
+const uploadController = require('../controllers/upload.controller');
 const { rateLimiter } = require('../middleware/error.middleware');
 const {
   authenticate,
   authenticateSchoolSession,
+  authenticateSchoolPrincipal,
   authenticateSchoolAccess,
   authorizeSchoolRoles,
   requireSchoolModule,
@@ -21,6 +26,11 @@ const schoolDirectorySearchLimiter = rateLimiter({ windowMs: 15 * 60 * 1000, max
 const schoolProposalLimiter = rateLimiter({ windowMs: 60 * 60 * 1000, max: 5 });
 const schoolClaimLimiter = rateLimiter({ windowMs: 60 * 60 * 1000, max: 3 });
 const schoolAdmissionLimiter = rateLimiter({ windowMs: 60 * 60 * 1000, max: 10 });
+const setSchoolUploadIdentity = (req, res, next) => {
+  if (req.schoolSession) req.userId = req.schoolSession.principalId;
+  if (!req.userId) return res.status(403).json({ success: false, error: 'Session scolaire invalide.' });
+  return next();
+};
 
 // Routes privées (Utilisateurs connectés)
 router.post('/request', authenticate, schoolController.submitSchoolRequest);
@@ -37,6 +47,7 @@ router.get('/classes', authenticateSchoolAccess, authorizeSchoolRoles('directeur
 router.post('/classes', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('classes'), schoolController.addClass);
 router.delete('/classes/:id', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('classes'), schoolController.deleteClass);
 router.get('/schedules', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'prefet', 'enseignant', 'professeur'), requireSchoolModule('schedules'), schoolController.getSchedules);
+router.get('/schedules/teachers', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('schedules'), schoolController.getScheduleTeachers);
 router.post('/schedules', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('schedules'), schoolController.addSchedule);
 router.get('/fees', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('fees'), schoolController.getFees);
 router.post('/fees', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('fees'), schoolController.addFeeInvoice);
@@ -72,6 +83,13 @@ router.get('/export', authenticateSchoolAccess, authorizeSchoolRoles('directeur'
 // Login Universel par Code (Public)
 router.post('/login-by-code', schoolCodeLoginLimiter, schoolController.loginByCode);
 router.get('/portal/dashboard', authenticateSchoolSession, schoolController.getSchoolPortalDashboard);
+router.get('/library/mine', authenticateSchoolSession, schoolLibraryController.getMyLibrary);
+router.post('/library/access-requests', authenticateSchoolSession, schoolLibraryController.requestLibraryAccess);
+router.get('/library/books', authenticate, schoolLibraryController.getLibraryBooksForPromoter);
+router.post('/library/books', authenticate, schoolLibraryController.createLibraryBook);
+router.delete('/library/books/:bookId', authenticate, schoolLibraryController.deactivateLibraryBook);
+router.get('/library/access-requests', authenticate, schoolLibraryController.getLibraryAccessRequests);
+router.put('/library/access-requests/:requestId', authenticate, schoolLibraryController.reviewLibraryAccessRequest);
 router.get('/directory/search', authenticate, schoolDirectorySearchLimiter, schoolDirectoryController.searchSchools);
 router.post('/directory/proposals', authenticate, schoolProposalLimiter, schoolDirectoryController.proposeSchool);
 router.put('/directory/proposals/:proposalId', authenticate, isAdmin, schoolDirectoryController.reviewSchoolProposal);
@@ -344,6 +362,115 @@ router.get(
   authorizeSchoolRoles('directeur', 'prefet', 'enseignant', 'professeur'),
   requireSchoolModule('preparations'),
   schoolLessonPreparationController.getPreparationHistory
+);
+
+router.get('/community', authenticateSchoolPrincipal, schoolCommunityController.getSchoolCommunity);
+router.get('/community/announcements', authenticateSchoolPrincipal, schoolCommunityController.getAnnouncements);
+router.post(
+  '/community/announcements',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('announcements'),
+  schoolCommunityController.createAnnouncement
+);
+router.put(
+  '/community/announcements/:announcementId',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('announcements'),
+  schoolCommunityController.updateAnnouncement
+);
+router.post(
+  '/community/announcements/:announcementId/read',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.markAnnouncementRead
+);
+router.get('/community/meetings', authenticateSchoolPrincipal, schoolCommunityController.getMeetings);
+router.post(
+  '/community/meetings',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('meetings'),
+  schoolCommunityController.createMeeting
+);
+router.delete(
+  '/community/meetings/:meetingId',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('meetings'),
+  schoolCommunityController.cancelMeeting
+);
+router.get(
+  '/community/groups/:groupId/messages',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.getGroupMessages
+);
+router.post(
+  '/community/groups/:groupId/messages',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.sendGroupMessage
+);
+router.post(
+  '/community/groups/:groupId/read',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.markGroupRead
+);
+router.post(
+  '/community/groups/:groupId/messages/:messageId/reactions',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.toggleGroupReaction
+);
+router.post(
+  '/community/upload',
+  authenticateSchoolPrincipal,
+  setSchoolUploadIdentity,
+  uploadController.uploadMiddleware.singleFile,
+  uploadController.uploadFile
+);
+router.get('/community/regulation', authenticateSchoolPrincipal, schoolCommunityController.getRegulation);
+router.put(
+  '/community/regulation',
+  authenticate,
+  schoolCommunityController.saveRegulation
+);
+router.post(
+  '/community/regulation/read',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.markRegulationRead
+);
+
+router.get(
+  '/transfers/options',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('transfers'),
+  schoolTransferController.getTransferOptions
+);
+router.get(
+  '/transfers/schools/:schoolId/classes',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('transfers'),
+  schoolTransferController.getDestinationClasses
+);
+router.get(
+  '/transfers',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('transfers'),
+  schoolTransferController.getTransferRequests
+);
+router.post(
+  '/transfers',
+  authenticateSchoolPrincipal,
+  authorizeSchoolRoles('directeur', 'prefet'),
+  requireSchoolModule('transfers'),
+  schoolTransferController.createTransferRequest
+);
+router.put(
+  '/transfers/:transferId/review',
+  authenticate,
+  schoolTransferController.reviewTransferRequest
 );
 
 // Route Admin d'approbation

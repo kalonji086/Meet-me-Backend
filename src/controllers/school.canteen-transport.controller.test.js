@@ -56,7 +56,7 @@ describe('school canteen and transport controller', () => {
     await controller.getPublishedMeals(parentRequest(), res);
 
     expect(res.statusCode).toBe(200);
-    expect(query.mock.calls[0][1]).toEqual([schoolId, parentId]);
+    expect(query.mock.calls[0][1]).toEqual([schoolId, parentId, null]);
     expect(query.mock.calls[1][1]).toEqual([schoolId]);
     expect(res.body.data).toEqual([{ id: 'meal' }]);
   });

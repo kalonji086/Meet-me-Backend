@@ -21,15 +21,22 @@ const resolveActor = async (req) => {
   const session = req.schoolSession;
   if (session?.schoolSession && session.principalType === 'parent' && session.role === 'parent') {
     if (!isUuid(session.schoolId) || !isUuid(session.principalId)) return null;
+    const requestedStudentId = req.query?.studentId || req.body?.studentId || null;
+    if (requestedStudentId && !isUuid(requestedStudentId)) return null;
     const result = await query(
       `SELECT sr.id AS school_id, pa.id AS parent_id, s.id AS student_id, s.full_name AS student_name
        FROM public.school_requests sr
        JOIN public.school_parent_accounts pa
          ON pa.school_id = sr.id AND pa.id = $2 AND pa.is_active = TRUE
+       JOIN public.school_parent_students ps
+         ON ps.school_id = sr.id AND ps.parent_id = pa.id
        JOIN public.school_students s
-         ON s.school_id = sr.id AND s.id = pa.student_id AND COALESCE(s.is_active, TRUE) = TRUE
-       WHERE sr.id = $1 AND LOWER(sr.status) IN ('approuve', 'approuvé')`,
-      [session.schoolId, session.principalId]
+         ON s.school_id = sr.id AND s.id = ps.student_id AND COALESCE(s.is_active, TRUE) = TRUE
+       WHERE sr.id = $1 AND LOWER(sr.status) IN ('approuve', 'approuvé')
+         AND ($3::uuid IS NULL OR s.id = $3::uuid)
+       ORDER BY CASE WHEN s.id = pa.student_id THEN 0 ELSE 1 END
+       LIMIT 1`,
+      [session.schoolId, session.principalId, requestedStudentId]
     );
     if (!result.rows[0]) return null;
     return { type: 'parent', role: 'parent', schoolId: result.rows[0].school_id, studentId: result.rows[0].student_id, principalId: result.rows[0].parent_id };

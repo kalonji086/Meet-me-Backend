@@ -128,10 +128,21 @@ const getOwnStudentId = async (req, school, executor = query) => {
     return session.principalId;
   }
   if (session?.principalType === 'parent' && isValidUuid(session.principalId)) {
+    const requestedStudentId = req.query.studentId || null;
+    if (requestedStudentId && !isValidUuid(requestedStudentId)) return null;
     const result = await executor(
-      `SELECT student_id FROM public.school_parent_accounts
-       WHERE id = $1 AND school_id = $2 AND is_active = TRUE`,
-      [session.principalId, school.id]
+      `SELECT ps.student_id
+       FROM public.school_parent_accounts pa
+       JOIN public.school_parent_students ps
+         ON ps.parent_id = pa.id AND ps.school_id = pa.school_id
+       JOIN public.school_students s
+         ON s.id = ps.student_id AND s.school_id = ps.school_id
+       WHERE pa.id = $1 AND pa.school_id = $2 AND pa.is_active = TRUE
+         AND COALESCE(s.is_active, TRUE) = TRUE
+         AND ($3::uuid IS NULL OR ps.student_id = $3::uuid)
+       ORDER BY CASE WHEN ps.student_id = pa.student_id THEN 0 ELSE 1 END
+       LIMIT 1`,
+      [session.principalId, school.id, requestedStudentId]
     );
     return result.rows[0]?.student_id || null;
   }

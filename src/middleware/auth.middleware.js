@@ -3,6 +3,7 @@ const { query } = require('../config/db');
 const logger = require('../utils/logger');
 const config = require('../../config/config');
 const deviceSessionService = require('../services/device-session.service');
+const { ensureSchoolParentLinks } = require('../utils/schoolParentLinks');
 
 /**
  * Middleware d'authentification JWT avec vérification de blocage
@@ -105,11 +106,13 @@ const authenticateSchoolSession = async (req, res, next) => {
       return res.status(403).json({ success: false, error: 'Les droits de ce compte scolaire ont changé. Reconnectez-vous.' });
     }
     if (decoded.principalType === 'parent') {
+      await ensureSchoolParentLinks();
       const childResult = await query(
-        `SELECT id FROM public.school_students
-         WHERE id = (
-           SELECT student_id FROM public.school_parent_accounts WHERE id = $1 AND school_id = $2
-         ) AND school_id = $2 AND COALESCE(is_active, TRUE) = TRUE`,
+        `SELECT s.id
+         FROM public.school_parent_students ps
+         JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+         WHERE ps.parent_id = $1 AND ps.school_id = $2 AND COALESCE(s.is_active, TRUE) = TRUE
+         LIMIT 1`,
         [decoded.principalId, decoded.schoolId]
       );
       if (childResult.rows.length === 0) {
@@ -123,6 +126,12 @@ const authenticateSchoolSession = async (req, res, next) => {
     return next(error);
   }
 };
+
+const authenticateSchoolPrincipal = (req, res, next) => (
+  req.headers['x-school-session']
+    ? authenticateSchoolSession(req, res, next)
+    : authenticate(req, res, next)
+);
 
 const authenticateSchoolAccess = async (req, res, next) => {
   const token = req.headers['x-school-session'];
@@ -366,6 +375,7 @@ module.exports = {
   authenticate,
   authenticateAllowLocked,
   authenticateSchoolSession,
+  authenticateSchoolPrincipal,
   authenticateSchoolAccess,
   authorizeSchoolRoles,
   requireSchoolModule,

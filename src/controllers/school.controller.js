@@ -1,6 +1,7 @@
-const { query } = require('../config/db');
+const { query, pool } = require('../config/db');
 const logger = require('../utils/logger');
 const { asyncHandler } = require('../middleware/error.middleware');
+const { ensureSchoolParentLinks } = require('../utils/schoolParentLinks');
 const socketService = require('../services/socket.service');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -449,9 +450,11 @@ const ensureSchoolParentAccounts = async () => {
     CREATE TABLE IF NOT EXISTS public.school_parent_accounts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       school_id UUID NOT NULL REFERENCES public.school_requests(id) ON DELETE CASCADE,
-      student_id UUID NOT NULL REFERENCES public.school_students(id) ON DELETE CASCADE,
+      student_id UUID REFERENCES public.school_students(id) ON DELETE SET NULL,
       full_name TEXT NOT NULL,
       phone TEXT,
+      phone_normalized TEXT,
+      email TEXT,
       generated_code TEXT NOT NULL UNIQUE,
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -459,10 +462,90 @@ const ensureSchoolParentAccounts = async () => {
     )
   `);
   await query(`
+    ALTER TABLE public.school_parent_accounts
+      ADD COLUMN IF NOT EXISTS phone_normalized TEXT,
+      ADD COLUMN IF NOT EXISTS email TEXT
+  `);
+  await query('ALTER TABLE public.school_parent_accounts ALTER COLUMN student_id DROP NOT NULL');
+  await query('ALTER TABLE public.school_parent_accounts DROP CONSTRAINT IF EXISTS school_parent_accounts_student_id_fkey');
+  await query(`
+    ALTER TABLE public.school_parent_accounts
+      ADD CONSTRAINT school_parent_accounts_student_id_fkey
+      FOREIGN KEY (student_id) REFERENCES public.school_students(id) ON DELETE SET NULL
+  `);
+  await query(`
+    UPDATE public.school_parent_accounts
+    SET phone_normalized = regexp_replace(phone, '[^0-9]', '', 'g')
+    WHERE phone_normalized IS NULL AND phone IS NOT NULL
+  `);
+  await query(`
     CREATE INDEX IF NOT EXISTS idx_school_parent_accounts_school_student
     ON public.school_parent_accounts (school_id, student_id)
   `);
+  await ensureSchoolParentLinks();
   parentAccountsEnsured = true;
+};
+
+const normalizeParentPhone = (value) => {
+  if (typeof value !== 'string') return null;
+  const normalized = value.replace(/\D/g, '');
+  return normalized.length >= 7 && normalized.length <= 15 ? normalized : null;
+};
+
+const linkParentToStudent = async (client, { schoolId, studentId, fullName, phone, email }) => {
+  const normalizedPhone = normalizeParentPhone(phone);
+  if (!normalizedPhone) {
+    const error = new Error('Un numéro de téléphone valide est requis pour créer ou retrouver le compte Parent.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${schoolId}:${normalizedPhone}`]);
+  const existing = await client.query(
+    `SELECT id, full_name, phone, email, generated_code, is_active
+     FROM public.school_parent_accounts
+     WHERE school_id = $1 AND phone_normalized = $2
+     ORDER BY created_at ASC
+     LIMIT 1
+     FOR UPDATE`,
+    [schoolId, normalizedPhone]
+  );
+  let parent = existing.rows[0];
+  const created = !parent;
+  if (parent && !parent.is_active) {
+    const error = new Error('Un compte Parent désactivé existe déjà pour ce téléphone. Réactivez-le dans Comptes Parents avant de rattacher un enfant.');
+    error.statusCode = 409;
+    throw error;
+  }
+
+  if (parent) {
+    const updated = await client.query(
+      `UPDATE public.school_parent_accounts
+       SET full_name = $2, phone = $3, email = COALESCE($4, email), updated_at = NOW()
+       WHERE id = $1
+       RETURNING id, full_name, phone, email, generated_code, is_active`,
+      [parent.id, fullName, phone.trim(), email || null]
+    );
+    parent = updated.rows[0];
+  } else {
+    const generatedCode = `PAR-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+    const inserted = await client.query(
+      `INSERT INTO public.school_parent_accounts
+         (school_id, student_id, full_name, phone, phone_normalized, email, generated_code)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, full_name, phone, email, generated_code, is_active`,
+      [schoolId, studentId, fullName, phone.trim(), normalizedPhone, email || null, generatedCode]
+    );
+    parent = inserted.rows[0];
+  }
+
+  await client.query(
+    `INSERT INTO public.school_parent_students (school_id, parent_id, student_id)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (parent_id, student_id) DO NOTHING`,
+    [schoolId, parent.id, studentId]
+  );
+  return { ...parent, created };
 };
 
 /**
@@ -484,6 +567,15 @@ const getSchoolDashboardData = asyncHandler(async (req, res) => {
   // Requêtes réelles pour mettre à jour les métriques à la volée
   const studentsCount = await query('SELECT COUNT(*) FROM public.school_students WHERE school_id = $1', [school.id]);
   const classesCount = await query('SELECT COUNT(*) FROM public.school_classes WHERE school_id = $1', [school.id]);
+  const activeTeachersCount = await query(
+    `SELECT COUNT(*)::int AS count
+     FROM public.school_account_requests
+     WHERE school_id = $1
+       AND LOWER(status) IN ('approuve', 'approuvé')
+       AND COALESCE(is_active, TRUE) = TRUE
+       AND LOWER(role) IN ('enseignant', 'professeur')`,
+    [school.id]
+  );
   const revenueSum = await query("SELECT SUM(amount_paid) FROM public.school_fees WHERE school_id = $1", [school.id]);
   const attendanceTrend = await query(
     `WITH days AS (
@@ -505,7 +597,7 @@ const getSchoolDashboardData = asyncHandler(async (req, res) => {
     school: school,
     stats: {
       totalStudents: parseInt(studentsCount.rows[0].count) || 0,
-      totalTeachers: school.total_teachers || 0,
+      totalTeachers: Number(activeTeachersCount.rows[0].count) || 0,
       totalClasses: parseInt(classesCount.rows[0].count) || 0,
       monthlyRevenue: (revenueSum.rows[0].sum || 0) + ' $',
       attendanceTrend: attendanceTrend.rows
@@ -645,7 +737,10 @@ const addStudent = asyncHandler(async (req, res) => {
 
   await ensureSchoolColumns();
 
-  const { id, fullName, firstName, lastName, gender, birthDate, classId, isActive } = req.body;
+  const {
+    id, fullName, firstName, lastName, gender, birthDate, classId, isActive,
+    parentFullName, parentPhone, parentEmail
+  } = req.body;
 
   const rawName = (fullName || (firstName ? `${firstName} ${lastName || ''}`.trim() : '')).trim();
   if (!rawName) {
@@ -666,6 +761,16 @@ const addStudent = asyncHandler(async (req, res) => {
 
   const cleanGender = gender || 'M';
   const cleanBirthDate = (birthDate && birthDate.toString().trim() !== '') ? birthDate : null;
+  const cleanParentName = typeof parentFullName === 'string' ? parentFullName.trim() : '';
+  const cleanParentPhone = typeof parentPhone === 'string' ? parentPhone.trim() : '';
+  const cleanParentEmail = typeof parentEmail === 'string' ? parentEmail.trim().toLowerCase() : '';
+
+  if ((!id || !isValidUUID(id)) && (!cleanParentName || !normalizeParentPhone(cleanParentPhone))) {
+    return res.status(400).json({ success: false, error: 'Le nom complet et un téléphone valide du parent sont requis.' });
+  }
+  if (cleanParentEmail && (cleanParentEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanParentEmail))) {
+    return res.status(400).json({ success: false, error: 'L’adresse e-mail du parent est invalide.' });
+  }
 
   try {
     await ensureSchoolColumns(); // S'assurer que les colonnes existent
@@ -683,16 +788,57 @@ const addStudent = asyncHandler(async (req, res) => {
       return res.json({ success: true, data: result.rows[0] });
     }
 
-    const accessCode = 'STU-' + Math.random().toString(36).substr(2, 6).toUpperCase();
-    const result = await query(`
-      INSERT INTO public.school_students (school_id, class_id, full_name, first_name, last_name, gender, birth_date, access_code, is_active)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *
-    `, [school.id, cleanClassId, rawName, computedFirstName, computedLastName, cleanGender, cleanBirthDate, accessCode, true]);
+    await ensureSchoolParentAccounts();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      let accessCode = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = `STU-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+        const existingCode = await client.query(
+          'SELECT 1 FROM public.school_students WHERE access_code = $1 LIMIT 1',
+          [candidate]
+        );
+        if (existingCode.rows.length === 0) {
+          accessCode = candidate;
+          break;
+        }
+      }
+      if (!accessCode) throw new Error('Impossible de générer un code Élève unique.');
 
-    res.status(201).json({ success: true, data: result.rows[0] });
+      const studentResult = await client.query(`
+        INSERT INTO public.school_students (school_id, class_id, full_name, first_name, last_name, gender, birth_date, access_code, is_active)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *
+      `, [school.id, cleanClassId, rawName, computedFirstName, computedLastName, cleanGender, cleanBirthDate, accessCode, true]);
+      const parent = await linkParentToStudent(client, {
+        schoolId: school.id,
+        studentId: studentResult.rows[0].id,
+        fullName: cleanParentName,
+        phone: cleanParentPhone,
+        email: cleanParentEmail
+      });
+      await client.query('COMMIT');
+      return res.status(201).json({
+        success: true,
+        data: studentResult.rows[0],
+        parent: {
+          id: parent.id,
+          full_name: parent.full_name,
+          generated_code: parent.generated_code,
+          created: parent.created
+        }
+      });
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch (rollbackError) {
+        logger.error('Unable to roll back student enrollment:', rollbackError.message);
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     logger.error('Error adding/updating student:', err.message);
-    res.status(400).json({
+    res.status(err.statusCode || 400).json({
       success: false,
       error: err.message || 'Erreur lors de l\'enregistrement de l\'élève.'
     });
@@ -710,10 +856,11 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
   if (session.principalType === 'student' || session.principalType === 'parent') {
     let studentId = session.principalId;
     let parentAccount = null;
+    let linkedChildren = [];
     if (session.principalType === 'parent') {
       await ensureSchoolParentAccounts();
       const parentResult = await query(
-        `SELECT id, full_name, phone, student_id
+        `SELECT id, full_name, phone, email, student_id
          FROM public.school_parent_accounts
          WHERE id = $1 AND school_id = $2 AND is_active = TRUE`,
         [session.principalId, session.schoolId]
@@ -722,7 +869,30 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
         return res.status(404).json({ success: false, error: 'Compte Parent introuvable.' });
       }
       parentAccount = parentResult.rows[0];
-      studentId = parentAccount.student_id;
+      const childrenResult = await query(
+        `SELECT s.id, s.full_name, s.class_id, c.name AS class_name
+         FROM public.school_parent_students ps
+         JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+         LEFT JOIN public.school_classes c ON c.id = s.class_id
+         WHERE ps.parent_id = $1 AND ps.school_id = $2 AND COALESCE(s.is_active, TRUE) = TRUE
+         ORDER BY s.full_name`,
+        [session.principalId, session.schoolId]
+      );
+      linkedChildren = childrenResult.rows;
+      if (!linkedChildren.length) {
+        return res.status(403).json({ success: false, error: 'Aucun enfant actif n’est rattaché à ce compte Parent.' });
+      }
+      if (req.query.studentId !== undefined && !isValidUUID(req.query.studentId)) {
+        return res.status(400).json({ success: false, error: 'Identifiant d’élève invalide.' });
+      }
+      if (req.query.studentId && !linkedChildren.some((child) => child.id === req.query.studentId)) {
+        return res.status(403).json({ success: false, error: 'Cet élève n’est pas rattaché à votre compte Parent.' });
+      }
+      studentId = req.query.studentId || (
+        linkedChildren.some((child) => child.id === parentAccount.student_id)
+          ? parentAccount.student_id
+          : linkedChildren[0].id
+      );
     }
 
     const studentResult = await query(
@@ -747,6 +917,7 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
              JOIN public.school_evaluations e ON e.id = g.evaluation_id
              LEFT JOIN public.school_subjects sub ON sub.id = e.subject_id
              WHERE g.student_id = $1 AND e.school_id = $2 AND e.is_published = TRUE
+               AND COALESCE(g.is_approved, TRUE) = TRUE
              ORDER BY e.evaluation_date DESC`, [student.id, session.schoolId]),
       query(`SELECT date, status, reason FROM public.school_attendance
              WHERE student_id = $1 AND school_id = $2 ORDER BY date DESC LIMIT 20`, [student.id, session.schoolId]),
@@ -761,6 +932,7 @@ const getSchoolPortalDashboard = asyncHandler(async (req, res) => {
       success: true,
       data: {
         type: session.principalType, parent: parentAccount, student, child: parentAccount ? student : undefined,
+        children: parentAccount ? linkedChildren : undefined,
         schedules: schedules.rows, grades: grades.rows,
         attendance: attendance.rows, fees: fees.rows, resources: resources.rows
       }
@@ -895,10 +1067,17 @@ const loginByCode = asyncHandler(async (req, res) => {
            sr.school_name, sr.status AS school_status, s.full_name AS student_name
     FROM public.school_parent_accounts pa
     JOIN public.school_requests sr ON sr.id = pa.school_id
-    JOIN public.school_students s ON s.id = pa.student_id AND s.school_id = pa.school_id
+    JOIN LATERAL (
+      SELECT child.full_name, child.id
+      FROM public.school_parent_students ps
+      JOIN public.school_students child ON child.id = ps.student_id AND child.school_id = ps.school_id
+      WHERE ps.parent_id = pa.id AND ps.school_id = pa.school_id
+        AND COALESCE(child.is_active, TRUE) = TRUE
+      ORDER BY CASE WHEN child.id = pa.student_id THEN 0 ELSE 1 END, child.full_name
+      LIMIT 1
+    ) s ON TRUE
     WHERE UPPER(pa.generated_code) = UPPER($1)
       AND pa.is_active = TRUE
-      AND COALESCE(s.is_active, TRUE) = TRUE
   `, [code.trim()]);
 
   if (parentCheck.rows.length > 0) {
@@ -1250,6 +1429,23 @@ const getSchedules = asyncHandler(async (req, res) => {
   res.json({ success: true, data: result.rows });
 });
 
+const getScheduleTeachers = asyncHandler(async (req, res) => {
+  const school = await getPromoterSchool(req.userId, req.schoolSession);
+  if (!school) return res.status(403).json({ success: false, error: 'École introuvable' });
+
+  const result = await query(
+    `SELECT id, full_name, role
+     FROM public.school_account_requests
+     WHERE school_id = $1
+       AND LOWER(status) IN ('approuve', 'approuvé')
+       AND COALESCE(is_active, TRUE) = TRUE
+       AND LOWER(role) IN ('enseignant', 'professeur')
+     ORDER BY LOWER(full_name)`,
+    [school.id]
+  );
+  res.json({ success: true, data: result.rows });
+});
+
 /**
  * @desc    Add a schedule slot
  */
@@ -1402,10 +1598,20 @@ const getSchoolParents = asyncHandler(async (req, res) => {
 
   const result = await query(
     `SELECT pa.id, pa.full_name, pa.phone, pa.generated_code, pa.is_active, pa.created_at,
-            s.id AS student_id, s.full_name AS student_name, c.name AS class_name
+            pa.email, pa.student_id,
+            COALESCE(children.items, '[]'::json) AS children
      FROM public.school_parent_accounts pa
-     JOIN public.school_students s ON s.id = pa.student_id
-     LEFT JOIN public.school_classes c ON c.id = s.class_id
+     LEFT JOIN LATERAL (
+       SELECT json_agg(
+         json_build_object('id', s.id, 'full_name', s.full_name, 'class_name', c.name)
+         ORDER BY s.full_name
+       ) AS items
+       FROM public.school_parent_students ps
+       JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+       LEFT JOIN public.school_classes c ON c.id = s.class_id
+       WHERE ps.school_id = pa.school_id AND ps.parent_id = pa.id
+         AND COALESCE(s.is_active, TRUE) = TRUE
+     ) children ON TRUE
      WHERE pa.school_id = $1
      ORDER BY pa.created_at DESC`,
     [school.id]
@@ -1420,9 +1626,13 @@ const addSchoolParent = asyncHandler(async (req, res) => {
 
   const fullName = typeof req.body.fullName === 'string' ? req.body.fullName.trim() : '';
   const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+  const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const studentId = req.body.studentId;
-  if (!fullName || !isValidUUID(studentId)) {
-    return res.status(400).json({ success: false, error: 'Le nom du parent et un élève valide sont requis.' });
+  if (!fullName || !normalizeParentPhone(phone) || !isValidUUID(studentId)) {
+    return res.status(400).json({ success: false, error: 'Le nom, un téléphone valide du parent et un élève valide sont requis.' });
+  }
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return res.status(400).json({ success: false, error: 'L’adresse e-mail du parent est invalide.' });
   }
 
   const student = await query(
@@ -1433,23 +1643,26 @@ const addSchoolParent = asyncHandler(async (req, res) => {
     return res.status(404).json({ success: false, error: 'Élève introuvable dans cette école.' });
   }
 
-  let created;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const generatedCode = `PAR-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
-    try {
-      created = await query(
-        `INSERT INTO public.school_parent_accounts (school_id, student_id, full_name, phone, generated_code)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, full_name, phone, generated_code, is_active, student_id`,
-        [school.id, studentId, fullName, phone || null, generatedCode]
-      );
-      break;
-    } catch (error) {
-      if (error.code !== '23505' || attempt === 2) throw error;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const parent = await linkParentToStudent(client, {
+      schoolId: school.id,
+      studentId,
+      fullName,
+      phone,
+      email
+    });
+    await client.query('COMMIT');
+    return res.status(parent.created ? 201 : 200).json({ success: true, data: parent });
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (rollbackError) {
+      logger.error('Unable to roll back parent enrollment:', rollbackError.message);
     }
+    return res.status(error.statusCode || 400).json({ success: false, error: error.message || 'Impossible de créer le compte Parent.' });
+  } finally {
+    client.release();
   }
-
-  res.status(201).json({ success: true, data: created.rows[0] });
 });
 
 const deactivateSchoolParent = asyncHandler(async (req, res) => {
@@ -1482,6 +1695,7 @@ module.exports = {
   getClasses,
   addClass,
   getSchedules,
+  getScheduleTeachers,
   addSchedule,
   getFees,
   addFeeInvoice,

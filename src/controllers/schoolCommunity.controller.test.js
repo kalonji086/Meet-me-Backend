@@ -90,6 +90,9 @@ describe('school community visibility', () => {
     expect(query).toHaveBeenCalledWith(expect.stringContaining(
       'ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()'
     ));
+    expect(query).toHaveBeenCalledWith(expect.stringContaining(
+      "ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT ''"
+    ));
   });
 
   it('accepts video attachments in class group messages', async () => {

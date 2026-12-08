@@ -103,6 +103,26 @@ const ensureSchoolCommunitySchema = async () => {
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   `);
   await query(`
+    ALTER TABLE public.school_announcements
+      ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS audience TEXT NOT NULL DEFAULT 'all',
+      ADD COLUMN IF NOT EXISTS class_id UUID,
+      ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1,
+      ADD COLUMN IF NOT EXISTS created_by_type TEXT NOT NULL DEFAULT 'promoter',
+      ADD COLUMN IF NOT EXISTS created_by UUID,
+      ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  `);
+  await query(`
+    UPDATE public.school_announcements AS a
+    SET body = COALESCE(
+      NULLIF(a.body, ''),
+      NULLIF(to_jsonb(a) ->> 'content', ''),
+      NULLIF(to_jsonb(a) ->> 'message', ''),
+      ''
+    )
+    WHERE a.body = ''
+  `);
+  await query(`
     CREATE INDEX IF NOT EXISTS idx_school_announcements_school_date
     ON public.school_announcements (school_id, is_published, updated_at DESC)
   `);

@@ -2,6 +2,7 @@ const { query, pool } = require('../config/db');
 const logger = require('../utils/logger');
 const { asyncHandler } = require('../middleware/error.middleware');
 const { ensureSchoolParentLinks } = require('../utils/schoolParentLinks');
+const { ensureSchoolParentAccountStudentForeignKey } = require('../utils/schoolParentAccountsSchema');
 const socketService = require('../services/socket.service');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -467,12 +468,7 @@ const ensureSchoolParentAccounts = async () => {
       ADD COLUMN IF NOT EXISTS email TEXT
   `);
   await query('ALTER TABLE public.school_parent_accounts ALTER COLUMN student_id DROP NOT NULL');
-  await query('ALTER TABLE public.school_parent_accounts DROP CONSTRAINT IF EXISTS school_parent_accounts_student_id_fkey');
-  await query(`
-    ALTER TABLE public.school_parent_accounts
-      ADD CONSTRAINT school_parent_accounts_student_id_fkey
-      FOREIGN KEY (student_id) REFERENCES public.school_students(id) ON DELETE SET NULL
-  `);
+  await ensureSchoolParentAccountStudentForeignKey();
   await query(`
     UPDATE public.school_parent_accounts
     SET phone_normalized = regexp_replace(phone, '[^0-9]', '', 'g')

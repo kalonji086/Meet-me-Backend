@@ -8,6 +8,9 @@ jest.mock('../middleware/error.middleware', () => ({
 jest.mock('../utils/schoolParentLinks', () => ({
   ensureSchoolParentLinks: jest.fn()
 }));
+jest.mock('../utils/schoolParentAccountsSchema', () => ({
+  ensureSchoolParentAccountStudentForeignKey: jest.fn().mockResolvedValue(undefined)
+}));
 jest.mock('../services/socket.service', () => ({
   broadcastSchool: jest.fn(),
   sendToUser: jest.fn()

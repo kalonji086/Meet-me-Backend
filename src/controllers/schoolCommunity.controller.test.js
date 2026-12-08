@@ -84,6 +84,9 @@ describe('school community visibility', () => {
     expect(res.body.data.canManageAnnouncements).toBe(true);
     expect(res.body.data.canManageGroups).toBe(false);
     expect(res.body.data.classes).toEqual([{ id: classId, name: '6e A', level: '6e' }]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining(
+      'ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT TRUE'
+    ));
   });
 
   it('accepts video attachments in class group messages', async () => {

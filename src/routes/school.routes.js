@@ -423,6 +423,31 @@ router.delete(
   requireSchoolModule('meetings'),
   schoolCommunityController.cancelMeeting
 );
+router.post(
+  '/community/groups',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.createSchoolGroup
+);
+router.get(
+  '/community/groups/:groupId/members',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.getSchoolGroupMembers
+);
+router.post(
+  '/community/groups/:groupId/members',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.addSchoolGroupMember
+);
+router.delete(
+  '/community/groups/:groupId/members/:principalType/:principalId',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.removeSchoolGroupMember
+);
+router.delete(
+  '/community/groups/:groupId',
+  authenticateSchoolPrincipal,
+  schoolCommunityController.deleteSchoolGroup
+);
 router.get(
   '/community/groups/:groupId/messages',
   authenticateSchoolPrincipal,
@@ -455,6 +480,11 @@ router.put(
   '/community/regulation',
   authenticate,
   schoolCommunityController.saveRegulation
+);
+router.delete(
+  '/community/regulation',
+  authenticate,
+  schoolCommunityController.deleteRegulation
 );
 router.post(
   '/community/regulation/read',

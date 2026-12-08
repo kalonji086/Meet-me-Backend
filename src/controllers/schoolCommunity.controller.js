@@ -1,6 +1,7 @@
 const { query } = require('../config/db');
 const { asyncHandler } = require('../middleware/error.middleware');
 const socketService = require('../services/socket.service');
+const { ensureSchoolParentLinks } = require('../utils/schoolParentLinks');
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const STAFF_ROLES = new Set(['directeur', 'prefet', 'enseignant', 'professeur']);
@@ -21,11 +22,29 @@ const ensureSchoolCommunitySchema = async () => {
     CREATE TABLE IF NOT EXISTS public.school_communication_groups (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       school_id UUID NOT NULL REFERENCES public.school_requests(id) ON DELETE CASCADE,
-      class_id UUID NOT NULL REFERENCES public.school_classes(id) ON DELETE CASCADE,
+      class_id UUID REFERENCES public.school_classes(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
+      membership_seeded BOOLEAN NOT NULL DEFAULT FALSE,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       UNIQUE (school_id, class_id)
+    )
+  `);
+  await query(`
+    ALTER TABLE public.school_communication_groups
+      ALTER COLUMN class_id DROP NOT NULL,
+      ADD COLUMN IF NOT EXISTS membership_seeded BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS public.school_communication_group_members (
+      group_id UUID NOT NULL REFERENCES public.school_communication_groups(id) ON DELETE CASCADE,
+      principal_type TEXT NOT NULL CHECK (principal_type IN ('student', 'parent', 'staff')),
+      principal_id UUID NOT NULL,
+      added_by UUID NOT NULL,
+      added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (group_id, principal_type, principal_id)
     )
   `);
   await query(`
@@ -237,8 +256,46 @@ const ensureClassGroups = async (schoolId) => {
      FROM public.school_classes c
      WHERE c.school_id = $1
      ON CONFLICT (school_id, class_id)
-     DO UPDATE SET name = EXCLUDED.name, updated_at = NOW()`,
+     DO UPDATE SET name = EXCLUDED.name, updated_at = NOW()
+     WHERE public.school_communication_groups.is_active = TRUE`,
     [schoolId]
+  );
+};
+
+const seedClassGroupMembers = async (schoolId, addedBy) => {
+  await query(
+    `WITH groups_to_seed AS (
+       UPDATE public.school_communication_groups
+       SET membership_seeded = TRUE
+       WHERE school_id = $1 AND class_id IS NOT NULL AND membership_seeded = FALSE AND is_active = TRUE
+       RETURNING id, school_id, class_id
+     ),
+     class_members AS (
+       SELECT g.id AS group_id, 'student'::text AS principal_type, s.id AS principal_id
+       FROM groups_to_seed g
+       JOIN public.school_students s ON s.school_id = g.school_id AND s.class_id = g.class_id
+       WHERE COALESCE(s.is_active, TRUE) = TRUE
+       UNION
+       SELECT g.id, 'parent'::text, ps.parent_id
+       FROM groups_to_seed g
+       JOIN public.school_parent_students ps ON ps.school_id = g.school_id
+       JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+       JOIN public.school_parent_accounts pa ON pa.id = ps.parent_id AND pa.school_id = ps.school_id
+       WHERE s.class_id = g.class_id AND COALESCE(s.is_active, TRUE) = TRUE
+         AND COALESCE(pa.is_active, TRUE) = TRUE
+       UNION
+       SELECT g.id, 'staff'::text, c.staff_id
+       FROM groups_to_seed g
+       JOIN public.school_classes c ON c.id = g.class_id AND c.school_id = g.school_id
+       JOIN public.school_account_requests sar ON sar.id = c.staff_id AND sar.school_id = g.school_id
+       WHERE c.staff_id IS NOT NULL AND LOWER(sar.status) IN ('approuve', 'approuvé')
+         AND COALESCE(sar.is_active, TRUE) = TRUE
+     )
+     INSERT INTO public.school_communication_group_members
+       (group_id, principal_type, principal_id, added_by)
+     SELECT group_id, principal_type, principal_id, $2 FROM class_members
+     ON CONFLICT (group_id, principal_type, principal_id) DO NOTHING`,
+    [schoolId, addedBy]
   );
 };
 
@@ -247,44 +304,23 @@ const groupAccess = async (actor, groupId) => {
   const result = await query(
     `SELECT g.id, g.school_id, g.class_id, g.name, c.name AS class_name
      FROM public.school_communication_groups g
-     JOIN public.school_classes c ON c.id = g.class_id AND c.school_id = g.school_id
-     WHERE g.id = $1 AND g.school_id = $2`,
+     LEFT JOIN public.school_classes c ON c.id = g.class_id AND c.school_id = g.school_id
+     WHERE g.id = $1 AND g.school_id = $2 AND g.is_active = TRUE`,
     [groupId, actor.schoolId]
   );
   const group = result.rows[0];
   if (!group) return null;
   if (actor.type === 'promoter') return group;
-  if (actor.type === 'student') {
-    const membership = await query(
-      `SELECT 1 FROM public.school_students
-       WHERE id = $1 AND school_id = $2 AND class_id = $3 AND COALESCE(is_active, TRUE) = TRUE`,
-      [actor.id, actor.schoolId, group.class_id]
-    );
-    return membership.rows.length ? group : null;
-  }
-  if (actor.type === 'parent') {
-    const membership = await query(
-      `SELECT 1
-       FROM public.school_parent_students ps
-       JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
-       WHERE ps.parent_id = $1 AND ps.school_id = $2 AND s.class_id = $3
-         AND COALESCE(s.is_active, TRUE) = TRUE
-       LIMIT 1`,
-      [actor.id, actor.schoolId, group.class_id]
-    );
-    return membership.rows.length ? group : null;
-  }
   if (actor.type === 'staff') {
     if (!STAFF_ROLES.has(actor.role) || !(await hasModule(actor, 'school-groups'))) return null;
-    if (MANAGER_ROLES.has(actor.role)) return group;
-    const membership = await query(
-      `SELECT 1 FROM public.school_classes
-       WHERE id = $1 AND school_id = $2 AND staff_id = $3`,
-      [group.class_id, actor.schoolId, actor.id]
-    );
-    return membership.rows.length ? group : null;
   }
-  return null;
+  if (!['student', 'parent', 'staff'].includes(actor.type)) return null;
+  const membership = await query(
+    `SELECT 1 FROM public.school_communication_group_members
+     WHERE group_id = $1 AND principal_type = $2 AND principal_id = $3`,
+    [group.id, actor.type, actor.id]
+  );
+  return membership.rows.length ? group : null;
 };
 
 const notifySchool = (actor, event, data) => {
@@ -299,9 +335,14 @@ const getSchoolCommunity = asyncHandler(async (req, res) => {
   const actor = await getActor(req);
   if (!actor) return fail(res, 403, 'École approuvée introuvable pour ce compte.');
   const groupModuleAvailable = actor.type !== 'staff' || await hasModule(actor, 'school-groups');
-  if (groupModuleAvailable) await ensureClassGroups(actor.schoolId);
+  if (groupModuleAvailable) {
+    await ensureSchoolParentLinks();
+    await ensureClassGroups(actor.schoolId);
+    await seedClassGroupMembers(actor.schoolId, actor.schoolOwnerId);
+  }
   const groupResult = groupModuleAvailable ? await query(
     `SELECT g.id, g.class_id, g.name, c.name AS class_name,
+            (SELECT COUNT(*)::int FROM public.school_communication_group_members gm WHERE gm.group_id = g.id) AS member_count,
             COALESCE((
               SELECT COUNT(*)::int
               FROM public.school_group_messages m
@@ -312,28 +353,16 @@ const getSchoolCommunity = asyncHandler(async (req, res) => {
                 AND (m.sender_type <> $2 OR m.sender_id <> $3)
             ), 0) AS unread_count
      FROM public.school_communication_groups g
-     JOIN public.school_classes c ON c.id = g.class_id AND c.school_id = g.school_id
-     WHERE g.school_id = $1 AND (
+     LEFT JOIN public.school_classes c ON c.id = g.class_id AND c.school_id = g.school_id
+     WHERE g.school_id = $1 AND g.is_active = TRUE AND (
        $2 = 'promoter'
-       OR ($2 = 'student' AND EXISTS (
-         SELECT 1 FROM public.school_students s
-         WHERE s.id = $3 AND s.school_id = $1 AND s.class_id = g.class_id AND COALESCE(s.is_active, TRUE)
-       ))
-       OR ($2 = 'parent' AND EXISTS (
-         SELECT 1 FROM public.school_parent_students ps
-         JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
-         WHERE ps.parent_id = $3 AND ps.school_id = $1 AND s.class_id = g.class_id AND COALESCE(s.is_active, TRUE)
-       ))
-       OR ($2 = 'staff' AND (
-         $4 IN ('directeur', 'prefet')
-         OR EXISTS (
-           SELECT 1 FROM public.school_classes c
-           WHERE c.id = g.class_id AND c.school_id = $1 AND c.staff_id = $3
-         )
-       ))
+       OR EXISTS (
+         SELECT 1 FROM public.school_communication_group_members gm
+         WHERE gm.group_id = g.id AND gm.principal_type = $2 AND gm.principal_id = $3
+       )
      )
      ORDER BY g.name`,
-    [actor.schoolId, actor.type, actor.id, actor.role]
+    [actor.schoolId, actor.type, actor.id]
   ) : { rows: [] };
   const groups = groupModuleAvailable ? groupResult.rows : [];
   const announcements = await query(
@@ -409,9 +438,7 @@ const getSchoolCommunity = asyncHandler(async (req, res) => {
   const canManageMeetings = actor.type === 'promoter' || (
     actor.type === 'staff' && MANAGER_ROLES.has(actor.role) && await hasModule(actor, 'meetings')
   );
-  const canManageGroups = actor.type === 'promoter' || (
-    actor.type === 'staff' && MANAGER_ROLES.has(actor.role) && await hasModule(actor, 'school-groups')
-  );
+  const canManageGroups = actor.type === 'promoter';
   const classes = canManageAnnouncements || canManageMeetings
     ? await query(
       'SELECT id, name, level FROM public.school_classes WHERE school_id = $1 ORDER BY name',
@@ -432,6 +459,193 @@ const getSchoolCommunity = asyncHandler(async (req, res) => {
       actor: { type: actor.type, id: actor.id, role: actor.role }
     }
   });
+});
+
+const getSchoolGroupMembers = asyncHandler(async (req, res) => {
+  await ensureSchoolCommunitySchema();
+  const actor = await getActor(req);
+  if (!actor || actor.type !== 'promoter') return fail(res, 403, 'Seul le promoteur peut gérer les membres des groupes.');
+  const groupId = req.params.groupId;
+  if (!isUuid(groupId)) return fail(res, 400, 'Identifiant de groupe invalide.');
+  const group = await query(
+    `SELECT id, name FROM public.school_communication_groups
+     WHERE id = $1 AND school_id = $2 AND is_active = TRUE`,
+    [groupId, actor.schoolId]
+  );
+  if (!group.rows[0]) return fail(res, 404, 'Groupe introuvable.');
+  await ensureSchoolParentLinks();
+  const members = await query(
+    `WITH candidates AS (
+       SELECT s.id AS principal_id, 'student'::text AS principal_type, s.full_name,
+              c.name AS class_name, NULL::text AS role
+       FROM public.school_students s
+       LEFT JOIN public.school_classes c ON c.id = s.class_id AND c.school_id = s.school_id
+       WHERE s.school_id = $1 AND COALESCE(s.is_active, TRUE) = TRUE
+       UNION ALL
+       SELECT pa.id, 'parent'::text, pa.full_name, NULL::text, NULL::text
+       FROM public.school_parent_accounts pa
+       WHERE pa.school_id = $1 AND COALESCE(pa.is_active, TRUE) = TRUE
+         AND EXISTS (
+           SELECT 1 FROM public.school_parent_students ps
+           JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+           WHERE ps.school_id = pa.school_id AND ps.parent_id = pa.id
+             AND COALESCE(s.is_active, TRUE) = TRUE
+         )
+       UNION ALL
+       SELECT sar.id, 'staff'::text, sar.full_name, NULL::text, sar.role::text
+       FROM public.school_account_requests sar
+       WHERE sar.school_id = $1 AND LOWER(sar.status) IN ('approuve', 'approuvé')
+         AND COALESCE(sar.is_active, TRUE) = TRUE
+     )
+     SELECT c.principal_id, c.principal_type, c.full_name, c.class_name, c.role,
+            gm.principal_id IS NOT NULL AS is_member
+     FROM candidates c
+     LEFT JOIN public.school_communication_group_members gm
+       ON gm.group_id = $2 AND gm.principal_type = c.principal_type AND gm.principal_id = c.principal_id
+     ORDER BY c.principal_type, c.full_name`,
+    [actor.schoolId, groupId]
+  );
+  return res.json({ success: true, data: { group: group.rows[0], members: members.rows } });
+});
+
+const createSchoolGroup = asyncHandler(async (req, res) => {
+  await ensureSchoolCommunitySchema();
+  const actor = await getActor(req);
+  if (!actor || actor.type !== 'promoter') return fail(res, 403, 'Seul le promoteur peut créer un groupe.');
+  const name = cleanText(req.body?.name, 120);
+  if (!name) return fail(res, 400, 'Saisissez un nom de groupe valide.');
+  const result = await query(
+    `INSERT INTO public.school_communication_groups
+       (school_id, class_id, name, membership_seeded)
+     VALUES ($1, NULL, $2, TRUE)
+     RETURNING id, class_id, name, created_at`,
+    [actor.schoolId, name]
+  );
+  const group = { ...result.rows[0], member_count: 0, unread_count: 0 };
+  notifySchool(actor, 'school:content_updated', {
+    type: 'group_created',
+    groupId: group.id,
+    updatedAt: new Date().toISOString()
+  });
+  return res.status(201).json({ success: true, data: group });
+});
+
+const addSchoolGroupMember = asyncHandler(async (req, res) => {
+  await ensureSchoolCommunitySchema();
+  const actor = await getActor(req);
+  if (!actor || actor.type !== 'promoter') return fail(res, 403, 'Seul le promoteur peut ajouter des membres.');
+  const groupId = req.params.groupId;
+  const principalId = req.body?.principalId;
+  const principalType = req.body?.principalType;
+  if (!isUuid(groupId) || !isUuid(principalId) || !['student', 'parent', 'staff'].includes(principalType)) {
+    return fail(res, 400, 'Groupe ou membre invalide.');
+  }
+  const group = await query(
+    `SELECT id FROM public.school_communication_groups
+     WHERE id = $1 AND school_id = $2 AND is_active = TRUE`,
+    [groupId, actor.schoolId]
+  );
+  if (!group.rows[0]) return fail(res, 404, 'Groupe introuvable.');
+  await ensureSchoolParentLinks();
+  const candidate = await query(
+    `SELECT id FROM (
+       SELECT id FROM public.school_students
+       WHERE $2 = 'student' AND id = $3 AND school_id = $1 AND COALESCE(is_active, TRUE) = TRUE
+       UNION ALL
+       SELECT pa.id FROM public.school_parent_accounts pa
+       WHERE $2 = 'parent' AND pa.id = $3 AND pa.school_id = $1 AND COALESCE(pa.is_active, TRUE) = TRUE
+         AND EXISTS (
+           SELECT 1 FROM public.school_parent_students ps
+           JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
+           WHERE ps.parent_id = pa.id AND ps.school_id = pa.school_id AND COALESCE(s.is_active, TRUE) = TRUE
+         )
+       UNION ALL
+       SELECT sar.id FROM public.school_account_requests sar
+       WHERE $2 = 'staff' AND sar.id = $3 AND sar.school_id = $1
+         AND LOWER(sar.status) IN ('approuve', 'approuvé') AND COALESCE(sar.is_active, TRUE) = TRUE
+     ) eligible LIMIT 1`,
+    [actor.schoolId, principalType, principalId]
+  );
+  if (!candidate.rows[0]) return fail(res, 404, 'Ce membre actif est introuvable dans cette école.');
+  const added = await query(
+    `INSERT INTO public.school_communication_group_members
+       (group_id, principal_type, principal_id, added_by)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (group_id, principal_type, principal_id) DO NOTHING
+     RETURNING group_id`,
+    [groupId, principalType, principalId, actor.id]
+  );
+  if (!added.rows.length) return fail(res, 409, 'Cette personne fait déjà partie du groupe.');
+  notifySchool(actor, 'school:content_updated', {
+    type: 'group_membership_updated',
+    groupId,
+    updatedAt: new Date().toISOString()
+  });
+  return res.status(201).json({ success: true });
+});
+
+const removeSchoolGroupMember = asyncHandler(async (req, res) => {
+  await ensureSchoolCommunitySchema();
+  const actor = await getActor(req);
+  if (!actor || actor.type !== 'promoter') return fail(res, 403, 'Seul le promoteur peut retirer des membres.');
+  const { groupId, principalType, principalId } = req.params;
+  if (!isUuid(groupId) || !isUuid(principalId) || !['student', 'parent', 'staff'].includes(principalType)) {
+    return fail(res, 400, 'Groupe ou membre invalide.');
+  }
+  const result = await query(
+    `DELETE FROM public.school_communication_group_members gm
+     USING public.school_communication_groups g
+     WHERE gm.group_id = g.id AND g.id = $1 AND g.school_id = $2 AND g.is_active = TRUE
+       AND gm.principal_type = $3 AND gm.principal_id = $4
+     RETURNING gm.group_id`,
+    [groupId, actor.schoolId, principalType, principalId]
+  );
+  if (!result.rows.length) return fail(res, 404, 'Ce membre ne fait pas partie de ce groupe.');
+  await socketService.revokeSchoolGroupMember(groupId, principalType, principalId, 'membership_removed');
+  notifySchool(actor, 'school:content_updated', {
+    type: 'group_membership_updated',
+    groupId,
+    updatedAt: new Date().toISOString()
+  });
+  return res.json({ success: true });
+});
+
+const deleteSchoolGroup = asyncHandler(async (req, res) => {
+  await ensureSchoolCommunitySchema();
+  const actor = await getActor(req);
+  if (!actor || actor.type !== 'promoter') return fail(res, 403, 'Seul le promoteur peut supprimer un groupe.');
+  const groupId = req.params.groupId;
+  if (!isUuid(groupId)) return fail(res, 400, 'Identifiant de groupe invalide.');
+  const result = await query(
+    `WITH archived AS (
+       UPDATE public.school_communication_groups
+       SET is_active = FALSE, updated_at = NOW()
+       WHERE id = $1 AND school_id = $2 AND is_active = TRUE
+       RETURNING id
+     ),
+     deleted_messages AS (
+       DELETE FROM public.school_group_messages m USING archived a
+       WHERE m.group_id = a.id RETURNING m.id
+     ),
+     deleted_reads AS (
+       DELETE FROM public.school_group_message_reads r USING archived a
+       WHERE r.group_id = a.id RETURNING r.id
+     ),
+     deleted_members AS (
+       DELETE FROM public.school_communication_group_members gm USING archived a
+       WHERE gm.group_id = a.id RETURNING gm.group_id
+     )
+     SELECT id FROM archived`,
+    [groupId, actor.schoolId]
+  );
+  if (!result.rows.length) return fail(res, 404, 'Groupe introuvable.');
+  await socketService.revokeSchoolGroup(groupId, 'group_deleted');
+  notifySchool(actor, 'school:content_updated', {
+    type: 'group_deleted',
+    groupId,
+    updatedAt: new Date().toISOString()
+  });
+  return res.json({ success: true });
 });
 
 const getGroupMessages = asyncHandler(async (req, res) => {
@@ -821,6 +1035,35 @@ const saveRegulation = asyncHandler(async (req, res) => {
   return res.json({ success: true, data: result.rows[0] });
 });
 
+const deleteRegulation = asyncHandler(async (req, res) => {
+  await ensureSchoolCommunitySchema();
+  const actor = await getActor(req);
+  if (!actor || actor.type !== 'promoter') {
+    return fail(res, 403, 'Seul le promoteur peut supprimer le règlement intérieur.');
+  }
+  const result = await query(
+    `WITH deleted_regulation AS (
+       DELETE FROM public.school_regulations
+       WHERE school_id = $1
+       RETURNING id, school_id
+     ),
+     deleted_reads AS (
+       DELETE FROM public.school_regulation_reads reads
+       USING deleted_regulation
+       WHERE reads.school_id = deleted_regulation.school_id
+     )
+     SELECT id FROM deleted_regulation`,
+    [actor.schoolId]
+  );
+  if (!result.rows.length) return fail(res, 404, 'Aucun règlement intérieur à supprimer.');
+  notifySchool(actor, 'school:content_updated', {
+    type: 'regulation',
+    id: result.rows[0].id,
+    action: 'deleted'
+  });
+  return res.json({ success: true });
+});
+
 const markRegulationRead = asyncHandler(async (req, res) => {
   await ensureSchoolCommunitySchema();
   const actor = await getActor(req);
@@ -840,6 +1083,11 @@ const markRegulationRead = asyncHandler(async (req, res) => {
 module.exports = {
   ensureSchoolCommunitySchema,
   getSchoolCommunity,
+  createSchoolGroup,
+  getSchoolGroupMembers,
+  addSchoolGroupMember,
+  removeSchoolGroupMember,
+  deleteSchoolGroup,
   getGroupMessages,
   sendGroupMessage,
   markGroupRead,
@@ -853,6 +1101,7 @@ module.exports = {
   cancelMeeting,
   getRegulation,
   saveRegulation,
+  deleteRegulation,
   markRegulationRead,
   groupAccess
 };

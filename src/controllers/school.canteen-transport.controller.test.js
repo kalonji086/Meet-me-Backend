@@ -5,8 +5,12 @@ jest.mock('../config/db', () => ({
 jest.mock('../middleware/error.middleware', () => ({
   asyncHandler: (handler) => handler,
 }));
+jest.mock('../services/socket.service', () => ({
+  broadcastSchool: jest.fn(),
+}));
 
 const { query, pool } = require('../config/db');
+const socketService = require('../services/socket.service');
 const controller = require('./school.canteen-transport.controller');
 
 const schoolId = '11111111-1111-4111-8111-111111111111';
@@ -15,6 +19,7 @@ const studentId = '33333333-3333-4333-8333-333333333333';
 const orderId = '44444444-4444-4444-8444-444444444444';
 const paymentId = '55555555-5555-4555-8555-555555555555';
 const promoterId = '66666666-6666-4666-8666-666666666666';
+const menuItemId = '77777777-7777-4777-8777-777777777777';
 
 const response = () => ({
   statusCode: 200,
@@ -59,6 +64,25 @@ describe('school canteen and transport controller', () => {
     expect(query.mock.calls[0][1]).toEqual([schoolId, parentId, null]);
     expect(query.mock.calls[1][1]).toEqual([schoolId]);
     expect(res.body.data).toEqual([{ id: 'meal' }]);
+  });
+
+  it('notifies the school room when a menu item is published', async () => {
+    query.mockResolvedValueOnce({ rows: [{ school_id: schoolId }] });
+    query.mockResolvedValueOnce({ rows: [{ id: menuItemId, is_published: true }] });
+    const res = response();
+
+    await controller.publishMenuItem({
+      userId: promoterId,
+      params: { menuItemId },
+      body: { isPublished: true },
+    }, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(socketService.broadcastSchool).toHaveBeenCalledWith(
+      schoolId,
+      'school:content_updated',
+      expect.objectContaining({ type: 'canteen_menu', id: menuItemId, published: true, updatedAt: expect.any(String) })
+    );
   });
 
   it('rejects transport requests at capacity without trusting a client child id', async () => {

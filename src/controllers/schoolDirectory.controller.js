@@ -210,6 +210,64 @@ const persistOsmSchools = async (schools) => {
   }));
 };
 
+const searchRegisteredSchools = async (location, place) => {
+  const city = place?.city || location.split(',')[0].trim();
+  if (!city) return [];
+
+  const result = await query(
+    `SELECT sr.id, sr.school_name, sr.school_type, sr.school_address, sr.school_phone
+     FROM public.school_requests sr
+     WHERE LOWER(BTRIM(COALESCE(sr.status, ''))) IN ('approuve', 'approuvé', 'approved')
+       AND sr.directory_school_id IS NULL
+       AND (
+         COALESCE(sr.school_address, '') ILIKE '%' || $1 || '%'
+         OR COALESCE(sr.school_name, '') ILIKE '%' || $1 || '%'
+       )
+     ORDER BY sr.school_name
+     LIMIT $2`,
+    [city, maxResults]
+  );
+
+  return result.rows.map((row) => ({
+    id: `registered/${row.id}`,
+    name: row.school_name,
+    type: row.school_type || 'Établissement scolaire',
+    city,
+    country: place?.country || '',
+    address: row.school_address || '',
+    website: null,
+    phone: row.school_phone,
+    latitude: null,
+    longitude: null,
+    source: 'Acemia',
+    isPartner: false,
+    claimed: false,
+    isRegistered: true
+  }));
+};
+
+const mergeSchoolResults = (schools, additions) => {
+  const schoolIndexes = new Map(
+    schools.map((school, index) => [
+      `${String(school.name || '').trim().toLowerCase()}|${String(school.city || '').trim().toLowerCase()}`,
+      index
+    ])
+  );
+  for (const school of additions) {
+    const key = `${String(school.name || '').trim().toLowerCase()}|${String(school.city || '').trim().toLowerCase()}`;
+    const existingIndex = schoolIndexes.get(key);
+    if (existingIndex !== undefined) {
+      schools[existingIndex].isPartner ||= Boolean(school.isPartner);
+      schools[existingIndex].claimed ||= Boolean(school.claimed);
+      schools[existingIndex].isRegistered ||= Boolean(school.isRegistered);
+      continue;
+    }
+    schoolIndexes.set(key, schools.length);
+    schools.push(school);
+  }
+  return schools;
+};
+
 const searchLocalSchools = async (location, place) => {
   const city = place?.city || location.split(',')[0].trim();
   if (!city) return [];
@@ -233,7 +291,7 @@ const searchLocalSchools = async (location, place) => {
     params
   );
 
-  return result.rows.map((row) => ({
+  const localSchools = result.rows.map((row) => ({
     id: row.external_id || `local/${row.id}`,
     name: row.name,
     type: row.school_type || 'Établissement scolaire',
@@ -248,6 +306,8 @@ const searchLocalSchools = async (location, place) => {
     isPartner: Boolean(row.is_partner),
     claimed: Boolean(row.claimed)
   }));
+  const registeredSchools = await searchRegisteredSchools(location, place);
+  return mergeSchoolResults(localSchools, registeredSchools);
 };
 
 const searchSchools = asyncHandler(async (req, res) => {
@@ -331,44 +391,9 @@ const searchSchools = asyncHandler(async (req, res) => {
   let schools;
   try {
     schools = await persistOsmSchools(osmSchools);
-    if (place?.city && place?.country) {
-      const localResult = await query(
-        `SELECT id, name, school_type, country, city, address, phone, website,
-                latitude, longitude, source, is_partner, claimed
-         FROM public.schools
-         WHERE external_id IS NULL AND status = 'active'
-           AND LOWER(city) = LOWER($1) AND LOWER(country) = LOWER($2)`,
-        [place.city, place.country]
-      );
-      const schoolKeys = new Map(
-        schools.map((school, index) => [`${school.name.toLowerCase()}|${school.city.toLowerCase()}`, index])
-      );
-      for (const row of localResult.rows) {
-        const key = `${row.name.toLowerCase()}|${String(row.city || '').toLowerCase()}`;
-        const existingIndex = schoolKeys.get(key);
-        if (existingIndex !== undefined) {
-          schools[existingIndex].isPartner ||= Boolean(row.is_partner);
-          schools[existingIndex].claimed ||= Boolean(row.claimed);
-          continue;
-        }
-        schools.push({
-          id: `local/${row.id}`,
-          name: row.name,
-          type: row.school_type || 'Établissement scolaire',
-          city: row.city,
-          country: row.country,
-          address: row.address || '',
-          website: row.website,
-          phone: row.phone,
-          latitude: row.latitude === null ? null : Number(row.latitude),
-          longitude: row.longitude === null ? null : Number(row.longitude),
-          source: row.source,
-          isPartner: Boolean(row.is_partner),
-          claimed: Boolean(row.claimed)
-        });
-      }
-      schools.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-    }
+    const localSchools = await searchLocalSchools(location, place);
+    mergeSchoolResults(schools, localSchools);
+    schools.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   } catch (error) {
     logger.error(`Unable to persist OpenStreetMap school results for "${location}": ${error.message}`);
     return res.status(503).json({

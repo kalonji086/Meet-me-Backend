@@ -227,7 +227,7 @@ class SocketService {
   async handleSchoolGroupJoin(socket, data) {
     const groupId = data?.groupId;
     if (!SCHOOL_UUID_PATTERN.test(String(groupId || ''))) {
-      socket.emit('school:error', { error: 'Session scolaire ou groupe invalide.' });
+      socket.emit('school:error', { groupId, error: 'Session scolaire ou groupe invalide.' });
       return;
     }
     try {
@@ -235,7 +235,7 @@ class SocketService {
       if (!principal) {
         const userId = this.connectedUsers.get(socket.id);
         if (!userId) {
-          socket.emit('school:error', { error: 'Session scolaire ou groupe invalide.' });
+          socket.emit('school:error', { groupId, error: 'Session scolaire ou groupe invalide.' });
           return;
         }
         const ownedSchool = await query(
@@ -245,7 +245,7 @@ class SocketService {
           [userId]
         );
         if (!ownedSchool.rows.length) {
-          socket.emit('school:error', { error: 'Accès réservé au promoteur de l’établissement.' });
+          socket.emit('school:error', { groupId, error: 'Accès réservé au promoteur de l’établissement.' });
           return;
         }
         principal = {
@@ -257,31 +257,21 @@ class SocketService {
         socket.data.schoolPrincipal = principal;
       }
       const group = await query(
-        `SELECT class_id FROM public.school_communication_groups
-         WHERE id = $1 AND school_id = $2`,
+        `SELECT id FROM public.school_communication_groups
+         WHERE id = $1 AND school_id = $2 AND is_active = TRUE`,
         [groupId, principal.schoolId]
       );
-      const classId = group.rows[0]?.class_id;
-      if (!classId) {
-        socket.emit('school:error', { error: 'Groupe introuvable.' });
+      if (!group.rows[0]) {
+        socket.emit('school:error', { groupId, error: 'Groupe introuvable.' });
         return;
       }
-      let membership;
-      if (principal.principalType === 'student') {
-        membership = await query(
-          `SELECT 1 FROM public.school_students
-           WHERE id = $1 AND school_id = $2 AND class_id = $3 AND COALESCE(is_active, TRUE) = TRUE`,
-          [principal.principalId, principal.schoolId, classId]
-        );
-      } else if (principal.principalType === 'parent') {
-        membership = await query(
-          `SELECT 1 FROM public.school_parent_students ps
-           JOIN public.school_students s ON s.id = ps.student_id AND s.school_id = ps.school_id
-           WHERE ps.school_id = $1 AND ps.parent_id = $2 AND s.class_id = $3
-             AND COALESCE(s.is_active, TRUE) = TRUE LIMIT 1`,
-          [principal.schoolId, principal.principalId, classId]
-        );
-      } else if (principal.principalType === 'staff') {
+      let membership = { rows: [] };
+      if (principal.principalType === 'staff') {
+        const allowedRoles = new Set(['directeur', 'prefet', 'enseignant', 'professeur']);
+        if (!allowedRoles.has(String(principal.role || '').toLowerCase())) {
+          socket.emit('school:error', { groupId, error: 'Accès refusé à ce groupe de classe.' });
+          return;
+        }
         const moduleAccess = await query(
           `SELECT modules FROM public.school_staff_module_assignments
            WHERE school_id = $1 AND staff_id = $2`,
@@ -289,26 +279,53 @@ class SocketService {
         );
         if (moduleAccess.rows.length &&
             (!Array.isArray(moduleAccess.rows[0].modules) || !moduleAccess.rows[0].modules.includes('school-groups'))) {
-          socket.emit('school:error', { error: 'Le module Groupe n’est pas attribué à votre compte.' });
+          socket.emit('school:error', { groupId, error: 'Le module Groupe n’est pas attribué à votre compte.' });
           return;
         }
-        membership = principal.role === 'directeur' || principal.role === 'prefet'
-          ? await query('SELECT 1 FROM public.school_classes WHERE id = $1 AND school_id = $2', [classId, principal.schoolId])
-          : await query(
-            'SELECT 1 FROM public.school_classes WHERE id = $1 AND school_id = $2 AND staff_id = $3',
-            [classId, principal.schoolId, principal.principalId]
-          );
+      }
+      if (['student', 'parent', 'staff'].includes(principal.principalType)) {
+        membership = await query(
+          `SELECT 1 FROM public.school_communication_group_members
+           WHERE group_id = $1 AND principal_type = $2 AND principal_id = $3`,
+          [groupId, principal.principalType, principal.principalId]
+        );
+      } else if (principal.principalType === 'promoter') {
+        membership = { rows: [{}] };
       }
       if (!membership?.rows.length) {
-        socket.emit('school:error', { error: 'Accès refusé à ce groupe de classe.' });
+        socket.emit('school:error', { groupId, error: 'Accès refusé à ce groupe de classe.' });
         return;
       }
       socket.join(`school:group:${groupId}`);
       socket.emit('school:group_joined', { groupId });
     } catch (error) {
       logger.error('Erreur de connexion au groupe scolaire:', error);
-      socket.emit('school:error', { error: 'Impossible de rejoindre ce groupe.' });
+      socket.emit('school:error', { groupId, error: 'Impossible de rejoindre ce groupe.' });
     }
+  }
+
+  async revokeSchoolGroupMember(groupId, principalType, principalId, reason = 'membership_removed') {
+    if (!this.io) return false;
+    const room = `school:group:${groupId}`;
+    const sockets = await this.io.in(room).fetchSockets();
+    await Promise.all(sockets.map(async (socket) => {
+      const principal = socket.data?.schoolPrincipal;
+      if (principal?.principalType !== principalType || String(principal.principalId) !== String(principalId)) return;
+      socket.emit('school:group_access_revoked', { groupId, reason });
+      await socket.leave(room);
+    }));
+    return true;
+  }
+
+  async revokeSchoolGroup(groupId, reason = 'group_deleted') {
+    if (!this.io) return false;
+    const room = `school:group:${groupId}`;
+    const sockets = await this.io.in(room).fetchSockets();
+    await Promise.all(sockets.map(async (socket) => {
+      socket.emit('school:group_access_revoked', { groupId, reason });
+      await socket.leave(room);
+    }));
+    return true;
   }
 
   async handleSchoolTyping(socket, data) {

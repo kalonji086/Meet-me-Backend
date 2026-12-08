@@ -246,6 +246,7 @@ describe('school promoter access', () => {
     expect(ALLOWED_MODULES).toContain('attendance');
     expect(ALLOWED_MODULES).toContain('library');
     expect(ALLOWED_MODULES).toContain('homework');
+    expect(ALLOWED_MODULES).toContain('regulation');
     expect(socketService.broadcastSchool).toHaveBeenCalledWith(schoolId, 'school:modules_updated', expect.objectContaining({
       staffId,
       modules: ['attendance']

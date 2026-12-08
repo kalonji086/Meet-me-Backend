@@ -5,10 +5,13 @@ jest.mock('../middleware/error.middleware', () => ({
 jest.mock('../services/socket.service', () => ({
   broadcastSchool: jest.fn(),
   sendToUser: jest.fn(),
-  sendToSchoolGroup: jest.fn()
+  sendToSchoolGroup: jest.fn(),
+  revokeSchoolGroupMember: jest.fn(),
+  revokeSchoolGroup: jest.fn()
 }));
 
 const { query } = require('../config/db');
+const socketService = require('../services/socket.service');
 const controller = require('./schoolCommunity.controller');
 
 const schoolId = '11111111-1111-4111-8111-111111111111';
@@ -17,6 +20,7 @@ const announcementId = '33333333-3333-4333-8333-333333333333';
 const classId = '44444444-4444-4444-8444-444444444444';
 const groupId = '66666666-6666-4666-8666-666666666666';
 const promoterId = '55555555-5555-4555-8555-555555555555';
+const regulationId = '88888888-8888-4888-8888-888888888888';
 
 const response = () => ({
   statusCode: 200,
@@ -110,5 +114,162 @@ describe('school community visibility', () => {
 
     expect(res.body.success).toBe(true);
     expect(res.body.data.attachment_type).toBe('video');
+  });
+
+  it('denies group messages to a parent who is not an explicit member', async () => {
+    query.mockImplementation((sql) => {
+      if (sql.includes('SELECT user_id FROM public.school_requests')) {
+        return Promise.resolve({ rows: [{ user_id: promoterId }] });
+      }
+      if (sql.includes('SELECT g.id, g.school_id, g.class_id, g.name')) {
+        return Promise.resolve({ rows: [{ id: groupId, school_id: schoolId, class_id: classId, name: '6e A' }] });
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    const res = response();
+
+    await controller.getGroupMessages({
+      schoolSession: {
+        schoolSession: true,
+        principalType: 'parent',
+        principalId: staffId,
+        schoolId,
+        role: 'parent'
+      },
+      params: { groupId },
+      query: {}
+    }, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.error).toMatch(/pas accessible/);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('FROM public.school_communication_group_members'),
+      [groupId, 'parent', staffId]
+    );
+  });
+
+  it('revokes a removed member’s active group socket immediately', async () => {
+    query.mockImplementation((sql) => {
+      if (sql.includes('SELECT id, user_id FROM public.school_requests')) {
+        return Promise.resolve({ rows: [{ id: schoolId, user_id: promoterId }] });
+      }
+      if (sql.includes('DELETE FROM public.school_communication_group_members')) {
+        return Promise.resolve({ rows: [{ group_id: groupId }] });
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    const res = response();
+
+    await controller.removeSchoolGroupMember({
+      userId: promoterId,
+      params: { groupId, principalType: 'student', principalId: staffId }
+    }, res);
+
+    expect(res.body.success).toBe(true);
+    expect(socketService.revokeSchoolGroupMember).toHaveBeenCalledWith(
+      groupId, 'student', staffId, 'membership_removed'
+    );
+    expect(socketService.broadcastSchool).toHaveBeenCalledWith(
+      schoolId,
+      'school:content_updated',
+      expect.objectContaining({ type: 'group_membership_updated', groupId })
+    );
+  });
+
+  it('creates a private group for the promoter and broadcasts the change', async () => {
+    query.mockImplementation((sql) => {
+      if (sql.includes('SELECT id, user_id FROM public.school_requests')) {
+        return Promise.resolve({ rows: [{ id: schoolId, user_id: promoterId }] });
+      }
+      if (sql.includes('INSERT INTO public.school_communication_groups')) {
+        return Promise.resolve({ rows: [{ id: groupId, class_id: null, name: 'Parents 6e A' }] });
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    const res = response();
+
+    await controller.createSchoolGroup({
+      userId: promoterId,
+      body: { name: '  Parents 6e A  ' }
+    }, res);
+
+    expect(res.statusCode).toBe(201);
+    expect(res.body.data).toMatchObject({ id: groupId, name: 'Parents 6e A', member_count: 0 });
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('VALUES ($1, NULL, $2, TRUE)'),
+      [schoolId, 'Parents 6e A']
+    );
+    expect(socketService.broadcastSchool).toHaveBeenCalledWith(
+      schoolId,
+      'school:content_updated',
+      expect.objectContaining({ type: 'group_created', groupId })
+    );
+  });
+
+  it('revokes all active group sockets when the promoter deletes a group', async () => {
+    query.mockImplementation((sql) => {
+      if (sql.includes('SELECT id, user_id FROM public.school_requests')) {
+        return Promise.resolve({ rows: [{ id: schoolId, user_id: promoterId }] });
+      }
+      if (sql.includes('WITH archived AS')) return Promise.resolve({ rows: [{ id: groupId }] });
+      return Promise.resolve({ rows: [] });
+    });
+    const res = response();
+
+    await controller.deleteSchoolGroup({ userId: promoterId, params: { groupId } }, res);
+
+    expect(res.body.success).toBe(true);
+    expect(socketService.revokeSchoolGroup).toHaveBeenCalledWith(groupId, 'group_deleted');
+    expect(socketService.broadcastSchool).toHaveBeenCalledWith(
+      schoolId,
+      'school:content_updated',
+      expect.objectContaining({ type: 'group_deleted', groupId })
+    );
+  });
+
+  it('allows the promoter to delete a regulation and its read receipts', async () => {
+    query.mockImplementation((sql) => {
+      if (sql.includes('SELECT id, user_id FROM public.school_requests')) {
+        return Promise.resolve({ rows: [{ id: schoolId, user_id: promoterId }] });
+      }
+      if (sql.includes('WITH deleted_regulation AS')) {
+        return Promise.resolve({ rows: [{ id: regulationId }] });
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    const res = response();
+
+    await controller.deleteRegulation({ userId: promoterId }, res);
+
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM public.school_regulation_reads'),
+      [schoolId]
+    );
+    expect(res.body).toEqual({ success: true });
+    expect(socketService.broadcastSchool).toHaveBeenCalledWith(schoolId, 'school:content_updated', {
+      type: 'regulation',
+      id: regulationId,
+      action: 'deleted'
+    });
+  });
+
+  it('does not allow staff to delete a regulation', async () => {
+    const res = response();
+
+    await controller.deleteRegulation({
+      schoolSession: {
+        schoolSession: true,
+        principalType: 'staff',
+        principalId: staffId,
+        schoolId,
+        role: 'directeur'
+      }
+    }, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(query).not.toHaveBeenCalledWith(
+      expect.stringContaining('WITH deleted_regulation AS'),
+      expect.anything()
+    );
   });
 });

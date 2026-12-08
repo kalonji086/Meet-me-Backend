@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { query, pool } = require('../config/db');
 const { asyncHandler } = require('../middleware/error.middleware');
+const socketService = require('../services/socket.service');
 
 const APPROVED_SCHOOL_STATUSES = ['approuve', 'approuvé'];
 const MANAGER_ROLES = new Set(['promoter', 'directeur', 'prefet']);
@@ -407,6 +408,14 @@ const updateMenuItem = withActor(['promoter', 'staff'], async (req, res, actor) 
   });
   if (!updated) return responseError(res, 404, 'Repas introuvable dans cette école.');
   if (updated.error) return responseError(res, 409, updated.error);
+  if (updated.is_published) {
+    socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
+      type: 'canteen_menu',
+      id: updated.id,
+      published: true,
+      updatedAt: new Date().toISOString()
+    });
+  }
   return res.json({ success: true, data: updated });
 });
 
@@ -419,6 +428,12 @@ const publishMenuItem = withActor(['promoter', 'staff'], async (req, res, actor)
     [id, actor.schoolId, req.body.isPublished]
   );
   if (!result.rows[0]) return responseError(res, 404, 'Repas introuvable dans cette école.');
+  socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
+    type: 'canteen_menu',
+    id: result.rows[0].id,
+    published: req.body.isPublished,
+    updatedAt: new Date().toISOString()
+  });
   return res.json({ success: true, data: result.rows[0] });
 });
 
@@ -446,6 +461,14 @@ const createTransportService = withActor(['promoter', 'staff'], async (req, res,
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
     [actor.schoolId, value.serviceName, value.routeName, value.description, value.vehicleName, value.departureTime, value.fareAmount, value.currencyCode, value.capacity, actor.principalId, actor.type]
   );
+  if (result.rows[0]?.is_available) {
+    socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
+      type: 'transport_service',
+      id: result.rows[0].id,
+      available: true,
+      updatedAt: new Date().toISOString()
+    });
+  }
   return res.status(201).json({ success: true, data: result.rows[0] });
 });
 
@@ -493,6 +516,12 @@ const updateTransportService = withActor(['promoter', 'staff'], async (req, res,
   });
   if (!updated) return responseError(res, 404, 'Service introuvable dans cette école.');
   if (updated.error) return responseError(res, 409, updated.error);
+  socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
+    type: 'transport_service',
+    id: updated.id,
+    available: updated.is_available,
+    updatedAt: new Date().toISOString()
+  });
   return res.json({ success: true, data: updated });
 });
 

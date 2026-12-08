@@ -2,6 +2,7 @@ const { query } = require('../config/db');
 const { asyncHandler } = require('../middleware/error.middleware');
 
 const REQUESTABLE_STAFF_ROLES = new Set(['directeur', 'prefet', 'enseignant', 'professeur']);
+const DEFAULT_LIBRARY_ROLES = new Set(['enseignant', 'professeur']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 let schemaEnsured = false;
 
@@ -76,6 +77,16 @@ const getPromoterSchool = async (req) => {
   return result.rows[0] || null;
 };
 
+const getStaffModuleAssignment = async (session) => {
+  const result = await query(
+    `SELECT modules
+     FROM public.school_staff_module_assignments
+     WHERE school_id = $1 AND staff_id = $2`,
+    [session.schoolId, session.principalId]
+  );
+  return result.rows[0] || null;
+};
+
 const getMyLibrary = asyncHandler(async (req, res) => {
   await ensureLibrarySchema();
   const session = req.schoolSession;
@@ -86,13 +97,26 @@ const getMyLibrary = asyncHandler(async (req, res) => {
     || (session.principalType === 'staff' && REQUESTABLE_STAFF_ROLES.has(session.role));
   if (!eligible) return fail(res, 403, 'Ce profil ne peut pas demander l’accès à la Bibliothèque.');
 
+  let moduleAssignment = null;
+  if (session.principalType === 'staff') {
+    moduleAssignment = await getStaffModuleAssignment(session);
+    if (moduleAssignment && !moduleAssignment.modules?.includes('library')) {
+      return fail(res, 403, 'L’accès à la Bibliothèque n’a pas été attribué à ce profil.');
+    }
+  }
+
   const request = await query(
     `SELECT status, requested_at, reviewed_at
      FROM public.school_library_access_requests
      WHERE school_id = $1 AND principal_type = $2 AND principal_id = $3`,
     [session.schoolId, session.principalType, session.principalId]
   );
-  const accessGranted = request.rows[0]?.status === 'approved';
+  const defaultStaffAccess = session.principalType === 'staff'
+    && DEFAULT_LIBRARY_ROLES.has(session.role)
+    && !moduleAssignment;
+  const accessGranted = defaultStaffAccess
+    || Boolean(moduleAssignment?.modules?.includes('library'))
+    || request.rows[0]?.status === 'approved';
   if (!accessGranted) {
     return res.json({
       success: true,
@@ -108,7 +132,7 @@ const getMyLibrary = asyncHandler(async (req, res) => {
   );
   return res.json({
     success: true,
-    data: { accessGranted: true, requestStatus: 'approved', books: books.rows }
+    data: { accessGranted: true, requestStatus: request.rows[0]?.status || null, books: books.rows }
   });
 });
 
@@ -121,6 +145,19 @@ const requestLibraryAccess = asyncHandler(async (req, res) => {
   const eligible = session.principalType === 'student'
     || (session.principalType === 'staff' && REQUESTABLE_STAFF_ROLES.has(session.role));
   if (!eligible) return fail(res, 403, 'Ce profil ne peut pas demander l’accès à la Bibliothèque.');
+
+  if (session.principalType === 'staff') {
+    const moduleAssignment = await getStaffModuleAssignment(session);
+    if (moduleAssignment && moduleAssignment.modules?.includes('library')) {
+      return fail(res, 409, 'L’accès à la Bibliothèque est déjà attribué.');
+    }
+    if (moduleAssignment) {
+      return fail(res, 403, 'L’accès à la Bibliothèque n’a pas été attribué à ce profil.');
+    }
+    if (DEFAULT_LIBRARY_ROLES.has(session.role)) {
+      return fail(res, 409, 'L’accès à la Bibliothèque est déjà activé par défaut.');
+    }
+  }
 
   const result = await query(
     `INSERT INTO public.school_library_access_requests

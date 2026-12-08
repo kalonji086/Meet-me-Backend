@@ -1,11 +1,14 @@
 const { query, pool } = require('../config/db');
 const { asyncHandler } = require('../middleware/error.middleware');
+const socketService = require('../services/socket.service');
 
 const SCHOOL_ROLES = ['directeur', 'prefet', 'enseignant', 'professeur'];
 const ALLOWED_MODULES = [
   'students',
   'classes',
   'schedules',
+  'library',
+  'homework',
   'fees',
   'account-requests',
   'parents',
@@ -232,6 +235,11 @@ const replaceStaffModules = asyncHandler(async (req, res) => {
      RETURNING staff_id, school_id, modules, updated_at`,
     [school.id, staffId, modules]
   );
+  socketService.broadcastSchool(school.id, 'school:modules_updated', {
+    staffId: saved.rows[0].staff_id,
+    modules: saved.rows[0].modules,
+    updatedAt: saved.rows[0].updated_at
+  });
   return res.json({ success: true, data: saved.rows[0] });
 });
 

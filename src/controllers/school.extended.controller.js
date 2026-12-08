@@ -5,6 +5,9 @@ const socketService = require('../services/socket.service');
 
 // Importer les fonctions du contrôleur original
 const schoolController = require('./school.controller');
+const isTeachingStaff = (session) => ['enseignant', 'professeur'].includes(
+  String(session?.role || '').toLowerCase()
+);
 
 /**
  * Helper pour obtenir l'école du promoteur (réutilisé du contrôleur original)
@@ -121,7 +124,7 @@ const getEvaluations = asyncHandler(async (req, res) => {
     LEFT JOIN public.school_subjects s ON e.subject_id = s.id
     WHERE e.school_id = $1
   `;
-  const staffClassId = req.schoolSession?.role === 'professeur' ? req.schoolSession.principalId : null;
+  const staffClassId = isTeachingStaff(req.schoolSession) ? req.schoolSession.principalId : null;
   const params = [school.id, staffClassId];
   let paramCount = 2;
   queryStr += ` AND ($2::uuid IS NULL OR e.class_id IN (
@@ -162,7 +165,7 @@ const addEvaluation = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, error: 'Titre, type et date d\'évaluation sont requis.' });
   }
 
-  if (req.schoolSession?.role === 'professeur' && !classId) {
+  if (isTeachingStaff(req.schoolSession) && !classId) {
     return res.status(403).json({ success: false, error: 'Une classe attribuée est requise pour créer une évaluation.' });
   }
 
@@ -172,7 +175,7 @@ const addEvaluation = asyncHandler(async (req, res) => {
       `SELECT id FROM public.school_classes
        WHERE id = $1 AND school_id = $2
          AND ($3::uuid IS NULL OR staff_id = $3)`,
-      [classId, school.id, req.schoolSession?.role === 'professeur' ? req.schoolSession.principalId : null]
+      [classId, school.id, isTeachingStaff(req.schoolSession) ? req.schoolSession.principalId : null]
     );
     if (classCheck.rows.length === 0) {
       return res.status(400).json({ success: false, error: 'Classe invalide.' });
@@ -219,7 +222,7 @@ const getEvaluationGrades = asyncHandler(async (req, res) => {
        AND ($3::uuid IS NULL OR class_id IN (
          SELECT id FROM public.school_classes WHERE school_id = $2 AND staff_id = $3
        ))`,
-    [evaluationId, school.id, req.schoolSession?.role === 'professeur' ? req.schoolSession.principalId : null]
+    [evaluationId, school.id, isTeachingStaff(req.schoolSession) ? req.schoolSession.principalId : null]
   );
   if (evalCheck.rows.length === 0) {
     return res.status(404).json({ success: false, error: 'Évaluation introuvable.' });
@@ -265,7 +268,7 @@ const addEvaluationGrades = asyncHandler(async (req, res) => {
        AND ($3::uuid IS NULL OR class_id IN (
          SELECT id FROM public.school_classes WHERE school_id = $2 AND staff_id = $3
        ))`,
-    [evaluationId, school.id, req.schoolSession?.role === 'professeur' ? req.schoolSession.principalId : null]
+    [evaluationId, school.id, isTeachingStaff(req.schoolSession) ? req.schoolSession.principalId : null]
   );
   if (evalCheck.rows.length === 0) {
     return res.status(404).json({ success: false, error: 'Évaluation introuvable.' });
@@ -282,7 +285,7 @@ const addEvaluationGrades = asyncHandler(async (req, res) => {
       `SELECT id FROM public.school_students
        WHERE id = $1 AND school_id = $2
          AND ($3::uuid IS NULL OR class_id = $4)`,
-      [studentId, school.id, req.schoolSession?.role === 'professeur' ? evalCheck.rows[0].class_id : null, evalCheck.rows[0].class_id]
+      [studentId, school.id, isTeachingStaff(req.schoolSession) ? evalCheck.rows[0].class_id : null, evalCheck.rows[0].class_id]
     );
     if (studentCheck.rows.length === 0) {
       results.push({ studentId, error: 'Élève introuvable dans cette école' });

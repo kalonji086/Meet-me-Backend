@@ -527,7 +527,7 @@ const sendGroupMessage = asyncHandler(async (req, res) => {
   );
   const message = { ...result.rows[0], reactions: [] };
   socketService.sendToSchoolGroup(group.id, 'school:group_message', { groupId: group.id, message });
-  notifySchool(actor, 'school:content_updated', { type: 'group_message', groupId: group.id });
+  notifySchool(actor, 'school:content_updated', { type: 'group_message', id: message.id, groupId: group.id });
   return res.status(201).json({ success: true, data: message });
 });
 

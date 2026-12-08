@@ -7,6 +7,7 @@ const schoolBulletinsController = require('../controllers/school.bulletins.contr
 const schoolCanteenTransportController = require('../controllers/school.canteen-transport.controller');
 const schoolLessonPreparationController = require('../controllers/schoolLessonPreparation.controller');
 const schoolLibraryController = require('../controllers/schoolLibrary.controller');
+const schoolHomeworkController = require('../controllers/schoolHomework.controller');
 const schoolCommunityController = require('../controllers/schoolCommunity.controller');
 const schoolTransferController = require('../controllers/schoolTransfer.controller');
 const uploadController = require('../controllers/upload.controller');
@@ -58,14 +59,14 @@ router.post('/parents', authenticateSchoolAccess, authorizeSchoolRoles('directeu
 router.delete('/parents/:id', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('parents'), schoolController.deactivateSchoolParent);
 
 // Nouvelles fonctionnalités : Gestion des matières
-router.get('/subjects', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'professeur'), requireSchoolModule('subjects'), schoolController.getSubjects);
+router.get('/subjects', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'enseignant', 'professeur'), requireSchoolModule('subjects'), schoolController.getSubjects);
 router.post('/subjects', authenticateSchoolAccess, authorizeSchoolRoles('directeur'), requireSchoolModule('subjects'), schoolController.addSubject);
 
 // Nouvelles fonctionnalités : Notes et évaluations
-router.get('/evaluations', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'professeur'), requireSchoolModule('evaluations'), schoolController.getEvaluations);
-router.post('/evaluations', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'professeur'), requireSchoolModule('evaluations'), schoolController.addEvaluation);
-router.get('/evaluations/:evaluationId/grades', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'professeur'), requireSchoolModule('evaluations'), schoolController.getEvaluationGrades);
-router.post('/evaluations/:evaluationId/grades', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'professeur'), requireSchoolModule('evaluations'), schoolController.addEvaluationGrades);
+router.get('/evaluations', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'enseignant', 'professeur'), requireSchoolModule('evaluations'), schoolController.getEvaluations);
+router.post('/evaluations', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'enseignant', 'professeur'), requireSchoolModule('evaluations'), schoolController.addEvaluation);
+router.get('/evaluations/:evaluationId/grades', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'enseignant', 'professeur'), requireSchoolModule('evaluations'), schoolController.getEvaluationGrades);
+router.post('/evaluations/:evaluationId/grades', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'enseignant', 'professeur'), requireSchoolModule('evaluations'), schoolController.addEvaluationGrades);
 
 // Nouvelles fonctionnalités : Gestion des présences
 router.get('/attendance', authenticateSchoolAccess, authorizeSchoolRoles('directeur', 'prefet', 'enseignant'), requireSchoolModule('attendance'), schoolController.getAttendance);
@@ -90,6 +91,28 @@ router.post('/library/books', authenticate, schoolLibraryController.createLibrar
 router.delete('/library/books/:bookId', authenticate, schoolLibraryController.deactivateLibraryBook);
 router.get('/library/access-requests', authenticate, schoolLibraryController.getLibraryAccessRequests);
 router.put('/library/access-requests/:requestId', authenticate, schoolLibraryController.reviewLibraryAccessRequest);
+router.get('/homework/mine', authenticateSchoolSession, schoolHomeworkController.listMyHomework);
+router.get(
+  '/homework/classes',
+  authenticateSchoolAccess,
+  authorizeSchoolRoles('enseignant', 'professeur'),
+  requireSchoolModule('homework'),
+  schoolHomeworkController.listTeacherClasses
+);
+router.get(
+  '/homework',
+  authenticateSchoolAccess,
+  authorizeSchoolRoles('enseignant', 'professeur'),
+  requireSchoolModule('homework'),
+  schoolHomeworkController.listTeacherHomework
+);
+router.post(
+  '/homework',
+  authenticateSchoolAccess,
+  authorizeSchoolRoles('enseignant', 'professeur'),
+  requireSchoolModule('homework'),
+  schoolHomeworkController.createHomework
+);
 router.get('/directory/search', authenticate, schoolDirectorySearchLimiter, schoolDirectoryController.searchSchools);
 router.post('/directory/proposals', authenticate, schoolProposalLimiter, schoolDirectoryController.proposeSchool);
 router.put('/directory/proposals/:proposalId', authenticate, isAdmin, schoolDirectoryController.reviewSchoolProposal);

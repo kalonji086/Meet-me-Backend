@@ -8,8 +8,12 @@ jest.mock('../middleware/error.middleware', () => ({
 jest.mock('../utils/logger', () => ({}));
 jest.mock('../../config/config', () => ({ jwt: { secret: 'test-secret' } }));
 jest.mock('../services/device-session.service', () => ({}));
+jest.mock('../services/socket.service', () => ({
+  broadcastSchool: jest.fn()
+}));
 
 const { query, pool } = require('../config/db');
+const socketService = require('../services/socket.service');
 const {
   ALLOWED_MODULES,
   GRACE_PERIOD_DAYS,
@@ -240,6 +244,12 @@ describe('school promoter access', () => {
       schoolId, staffId, ['attendance']
     ]);
     expect(ALLOWED_MODULES).toContain('attendance');
+    expect(ALLOWED_MODULES).toContain('library');
+    expect(ALLOWED_MODULES).toContain('homework');
+    expect(socketService.broadcastSchool).toHaveBeenCalledWith(schoolId, 'school:modules_updated', expect.objectContaining({
+      staffId,
+      modules: ['attendance']
+    }));
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
   });
 

@@ -87,6 +87,9 @@ describe('school community visibility', () => {
     expect(query).toHaveBeenCalledWith(expect.stringContaining(
       'ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT TRUE'
     ));
+    expect(query).toHaveBeenCalledWith(expect.stringContaining(
+      'ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()'
+    ));
   });
 
   it('accepts video attachments in class group messages', async () => {

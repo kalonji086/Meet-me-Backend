@@ -99,6 +99,10 @@ const ensureSchoolCommunitySchema = async () => {
       ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT TRUE
   `);
   await query(`
+    ALTER TABLE public.school_announcements
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  `);
+  await query(`
     CREATE INDEX IF NOT EXISTS idx_school_announcements_school_date
     ON public.school_announcements (school_id, is_published, updated_at DESC)
   `);

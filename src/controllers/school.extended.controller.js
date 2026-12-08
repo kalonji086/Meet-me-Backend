@@ -331,6 +331,14 @@ const addEvaluationGrades = asyncHandler(async (req, res) => {
     'UPDATE public.school_evaluations SET is_published = TRUE WHERE id = $1',
     [evaluationId]
   );
+  if (results.some((result) => result.success)) {
+    socketService.broadcastSchool(school.id, 'school:portal_updated', {
+      type: 'grades',
+      id: evaluationId,
+      published: true,
+      updatedAt: new Date().toISOString()
+    });
+  }
 
   res.json({
     success: true,
@@ -477,6 +485,13 @@ const recordAttendance = asyncHandler(async (req, res) => {
       logger.error(`Error recording attendance for student ${studentId}:`, err.message);
       results.push({ studentId, error: err.message });
     }
+  }
+
+  if (results.some((result) => result.success)) {
+    socketService.broadcastSchool(school.id, 'school:portal_updated', {
+      type: 'attendance',
+      updatedAt: new Date().toISOString()
+    });
   }
 
   res.json({
@@ -658,6 +673,12 @@ const addResource = asyncHandler(async (req, res) => {
     [school.id, classId || null, subjectId || null, title.trim(), description || null, fileUrl,
      fileType || null, fileSize || null, isPublic || false, userId]
   );
+
+  socketService.broadcastSchool(school.id, 'school:portal_updated', {
+    type: 'resource',
+    id: result.rows[0].id,
+    updatedAt: new Date().toISOString()
+  });
 
   res.status(201).json({ success: true, data: result.rows[0] });
 });

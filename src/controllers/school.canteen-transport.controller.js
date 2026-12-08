@@ -2,6 +2,13 @@ const crypto = require('crypto');
 const { query, pool } = require('../config/db');
 const { asyncHandler } = require('../middleware/error.middleware');
 const socketService = require('../services/socket.service');
+const broadcastPortalUpdate = (schoolId, type, details = {}) => {
+  socketService.broadcastSchool(schoolId, 'school:portal_updated', {
+    type,
+    ...details,
+    updatedAt: new Date().toISOString()
+  });
+};
 
 const APPROVED_SCHOOL_STATUSES = ['approuve', 'approuvé'];
 const MANAGER_ROLES = new Set(['promoter', 'directeur', 'prefet']);
@@ -219,6 +226,7 @@ const createCanteenOrder = withActor(['parent'], async (req, res, actor) => {
     return { ...orderResult.rows[0], total_amount: total.rows[0].total_amount, items: normalized };
   });
   if (order.error) return responseError(res, order.status, order.error);
+  broadcastPortalUpdate(actor.schoolId, 'canteen_order', { id: order.id, studentId: actor.studentId });
   return res.status(201).json({ success: true, data: order });
 });
 
@@ -275,6 +283,7 @@ const createTransportRequest = withActor(['parent'], async (req, res, actor) => 
     return created.rows[0];
   });
   if (request.error) return responseError(res, request.status, request.error);
+  broadcastPortalUpdate(actor.schoolId, 'transport_request', { id: request.id, studentId: actor.studentId });
   return res.status(201).json({ success: true, data: request });
 });
 
@@ -327,6 +336,10 @@ const submitPayment = (entityType) => withActor(['parent'], async (req, res, act
       return inserted.rows[0];
     });
     if (payment.error) return responseError(res, payment.status, payment.error);
+    broadcastPortalUpdate(actor.schoolId, 'canteen_transport_payment', {
+      id: payment.id,
+      studentId: actor.studentId
+    });
     return res.status(201).json({
       success: true,
       data: payment,
@@ -362,6 +375,12 @@ const createMenuItem = withActor(['promoter', 'staff'], async (req, res, actor) 
      RETURNING *`,
     [actor.schoolId, value.name, value.description, value.category, value.price, value.currencyCode, value.availableOn, value.stockQuantity, actor.principalId, actor.type]
   );
+  if (result.rows[0]?.is_published) {
+    broadcastPortalUpdate(actor.schoolId, 'canteen_menu', {
+      id: result.rows[0].id,
+      published: true
+    });
+  }
   return res.status(201).json({ success: true, data: result.rows[0] });
 });
 
@@ -408,6 +427,10 @@ const updateMenuItem = withActor(['promoter', 'staff'], async (req, res, actor) 
   });
   if (!updated) return responseError(res, 404, 'Repas introuvable dans cette école.');
   if (updated.error) return responseError(res, 409, updated.error);
+  broadcastPortalUpdate(actor.schoolId, 'canteen_menu', {
+    id: updated.id,
+    published: updated.is_published
+  });
   if (updated.is_published) {
     socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
       type: 'canteen_menu',
@@ -428,6 +451,10 @@ const publishMenuItem = withActor(['promoter', 'staff'], async (req, res, actor)
     [id, actor.schoolId, req.body.isPublished]
   );
   if (!result.rows[0]) return responseError(res, 404, 'Repas introuvable dans cette école.');
+  broadcastPortalUpdate(actor.schoolId, 'canteen_menu', {
+    id: result.rows[0].id,
+    published: req.body.isPublished
+  });
   socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
     type: 'canteen_menu',
     id: result.rows[0].id,
@@ -462,6 +489,10 @@ const createTransportService = withActor(['promoter', 'staff'], async (req, res,
     [actor.schoolId, value.serviceName, value.routeName, value.description, value.vehicleName, value.departureTime, value.fareAmount, value.currencyCode, value.capacity, actor.principalId, actor.type]
   );
   if (result.rows[0]?.is_available) {
+    broadcastPortalUpdate(actor.schoolId, 'transport_service', {
+      id: result.rows[0].id,
+      available: true
+    });
     socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
       type: 'transport_service',
       id: result.rows[0].id,
@@ -516,6 +547,10 @@ const updateTransportService = withActor(['promoter', 'staff'], async (req, res,
   });
   if (!updated) return responseError(res, 404, 'Service introuvable dans cette école.');
   if (updated.error) return responseError(res, 409, updated.error);
+  broadcastPortalUpdate(actor.schoolId, 'transport_service', {
+    id: updated.id,
+    available: updated.is_available
+  });
   socketService.broadcastSchool(actor.schoolId, 'school:content_updated', {
     type: 'transport_service',
     id: updated.id,
@@ -594,6 +629,10 @@ const updateOrderStatus = withActor(['promoter', 'staff'], async (req, res, acto
     return updated.rows[0];
   });
   if (result.error) return responseError(res, result.status, result.error);
+  broadcastPortalUpdate(actor.schoolId, 'canteen_order', {
+    id: result.id,
+    status: result.status
+  });
   return res.json({ success: true, data: result });
 });
 
@@ -650,6 +689,10 @@ const updateTransportRequestStatus = withActor(['promoter', 'staff'], async (req
     return updated.rows[0];
   });
   if (result.error) return responseError(res, result.status, result.error);
+  broadcastPortalUpdate(actor.schoolId, 'transport_request', {
+    id: result.id,
+    status: result.status
+  });
   return res.json({ success: true, data: result });
 });
 
@@ -749,6 +792,10 @@ const reviewPaymentDeclaration = withActor(['promoter', 'staff'], async (req, re
     return updated.rows[0];
   });
   if (payment.error) return responseError(res, payment.status, payment.error);
+  broadcastPortalUpdate(actor.schoolId, 'canteen_transport_payment', {
+    id: payment.id,
+    status: payment.status
+  });
   return res.json({
     success: true,
     data: payment,

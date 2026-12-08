@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { query, pool } = require('../config/db');
 const { asyncHandler } = require('../middleware/error.middleware');
+const socketService = require('../services/socket.service');
 
 const STAFF_ROLES = ['directeur', 'prefet', 'enseignant', 'professeur'];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -554,6 +555,13 @@ const publishStudentBulletin = asyncHandler(async (req, res) => {
     [req.userId || null, bulletinId, school.id]
   );
   if (result.rows.length === 0) return fail(res, 404, 'Draft bulletin not found in this school.');
+  socketService.broadcastSchool(school.id, 'school:portal_updated', {
+    type: 'bulletin',
+    id: result.rows[0].id,
+    studentId: result.rows[0].student_id,
+    published: true,
+    updatedAt: new Date().toISOString()
+  });
   res.json({ success: true, data: result.rows[0] });
 });
 
@@ -675,6 +683,12 @@ const issueSchoolCertificate = asyncHandler(async (req, res) => {
       return fail(res, 503, 'Could not allocate a unique certificate verification reference.');
     }
     await client.query('COMMIT');
+    socketService.broadcastSchool(school.id, 'school:portal_updated', {
+      type: 'certificate',
+      id: certificate.id,
+      studentId: student.id,
+      updatedAt: new Date().toISOString()
+    });
     return res.status(201).json({ success: true, data: certificate });
   } catch (error) {
     await client.query('ROLLBACK');

@@ -5,6 +5,9 @@ jest.mock('../config/db', () => ({
 jest.mock('../middleware/error.middleware', () => ({
   asyncHandler: (handler) => handler
 }));
+jest.mock('../services/socket.service', () => ({
+  broadcastSchool: jest.fn()
+}));
 
 const crypto = require('crypto');
 const { query, pool } = require('../config/db');

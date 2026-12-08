@@ -1474,6 +1474,12 @@ const addSchedule = asyncHandler(async (req, res) => {
       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *
     `, [school.id, classId.trim(), dayOfWeek.trim(), startTime.trim(), endTime.trim(), subject.trim(), teacherName?.trim() || null]);
 
+    socketService.broadcastSchool(school.id, 'school:portal_updated', {
+      type: 'schedule',
+      id: result.rows[0].id,
+      classId: result.rows[0].class_id,
+      updatedAt: new Date().toISOString()
+    });
     res.status(201).json({ success: true, data: result.rows[0] });
   } catch (error) {
     logger.error('Error adding school schedule:', error.message);
@@ -1538,6 +1544,12 @@ const addFeeInvoice = asyncHandler(async (req, res) => {
     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
   `, [school.id, studentId, amountDue || 0, amountPaid || 0, status || 'non_paye', dueDate || null]);
 
+  socketService.broadcastSchool(school.id, 'school:portal_updated', {
+    type: 'fee',
+    id: result.rows[0].id,
+    studentId,
+    updatedAt: new Date().toISOString()
+  });
   res.status(201).json({ success: true, data: result.rows[0] });
 });
 

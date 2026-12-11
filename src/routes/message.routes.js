@@ -22,7 +22,7 @@ router.put('/:chatId/read', checkChatParticipation, chatController.markAsRead);
  * @route   POST /api/messages
  * @desc    Envoyer un message
  */
-router.post('/', chatController.sendMessage);
+router.post('/', checkChatParticipation, chatController.sendMessage);
 
 /**
  * @route   DELETE /api/messages/:messageId

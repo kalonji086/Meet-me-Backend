@@ -2,9 +2,10 @@ const express = require('express');
 const router = express.Router();
 const chatController = require('../controllers/chat.controller');
 const { authenticate, checkChatParticipation } = require('../middleware/auth.middleware');
+const chatRateLimiter = require('../middleware/chat-rate-limit');
 
 // Protéger toutes les routes
-router.use(authenticate);
+router.use(authenticate, chatRateLimiter);
 
 /**
  * @route   GET /api/messages/:chatId

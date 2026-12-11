@@ -112,6 +112,7 @@ class Server {
       max: 100, // Limite chaque IP à 100 requêtes par fenêtre
       standardHeaders: true,
       legacyHeaders: false,
+      skip: (req) => /^\/api\/(?:chats|messages)(?:\/|$)/.test(req.originalUrl.split('?')[0]),
       message: {
         success: false,
         error: 'Trop de requêtes',

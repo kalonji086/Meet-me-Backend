@@ -1,6 +1,9 @@
 const { query } = require('../config/db');
 const logger = require('../utils/logger');
 
+const OFFER_DELIVERY_TIMEOUT_MS = 5000;
+const OFFER_RETRY_INTERVAL_MS = 250;
+
 class CallSignalingService {
   constructor() {
     this.timeouts = new Map();
@@ -37,7 +40,7 @@ class CallSignalingService {
         fromUserName: call.caller_name || 'Utilisateur',
         fromUserAvatar: call.caller_avatar,
       };
-      if (!socketService.isUserOnline(call.callee_id) || !socketService.emitToUser(call.callee_id, 'call:ring', ringPayload)) {
+      if (!await this.deliverOffer(socketService, call.callee_id, ringPayload)) {
         await this.markMissed(socketService, call.id, 'call:callee_unavailable');
         return;
       }
@@ -48,6 +51,21 @@ class CallSignalingService {
       logger.error('Erreur de signalisation d’appel:', error);
       socket.emit('call:error', { callId, error: 'Impossible de lancer l’appel.' });
     }
+  }
+
+  async deliverOffer(socketService, calleeId, ringPayload) {
+    const deadline = Date.now() + OFFER_DELIVERY_TIMEOUT_MS;
+    while (Date.now() <= deadline) {
+      if (socketService.isUserOnline(calleeId) &&
+          socketService.emitToUser(calleeId, 'call:ring', ringPayload)) {
+        return true;
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(OFFER_RETRY_INTERVAL_MS, remaining)));
+    }
+    return false;
   }
 
   async handleRinging(socketService, socket, data = {}) {

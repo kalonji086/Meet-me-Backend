@@ -56,6 +56,74 @@ describe('call signaling', () => {
     expect(socket.emit).toHaveBeenCalledWith('call:calling', { callId });
   });
 
+  it('retries delivery while the callee socket is authenticating', async () => {
+    query.mockResolvedValueOnce({
+      rows: [{
+        id: callId,
+        caller_id: callerId,
+        callee_id: calleeId,
+        call_type: 'video',
+        channel_name: 'call_test',
+        status: 'offered',
+        caller_name: 'Caller',
+        caller_avatar: null,
+      }],
+    });
+    const socket = { id: 'caller-socket', emit: jest.fn() };
+    const socketService = {
+      connectedUsers: new Map([[socket.id, callerId]]),
+      isUserOnline: jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
+      emitToUser: jest.fn(() => true),
+    };
+
+    const offer = callSignalingService.handleOffer(socketService, socket, { callId });
+    await jest.advanceTimersByTimeAsync(250);
+    await offer;
+
+    expect(socketService.isUserOnline).toHaveBeenCalledTimes(2);
+    expect(socketService.emitToUser).toHaveBeenCalledWith(
+      calleeId,
+      'call:ring',
+      expect.objectContaining({ callId, callType: 'video' })
+    );
+    expect(socket.emit).toHaveBeenCalledWith('call:calling', { callId });
+  });
+
+  it('reports the callee unavailable after the delivery window expires', async () => {
+    const call = {
+      id: callId,
+      caller_id: callerId,
+      callee_id: calleeId,
+      call_type: 'video',
+      channel_name: 'call_test',
+      status: 'offered',
+    };
+    query
+      .mockResolvedValueOnce({ rows: [call] })
+      .mockResolvedValueOnce({ rows: [call] });
+    const socket = { id: 'caller-socket', emit: jest.fn() };
+    const socketService = {
+      connectedUsers: new Map([[socket.id, callerId]]),
+      isUserOnline: jest.fn(() => false),
+      emitToUser: jest.fn(() => true),
+    };
+
+    const offer = callSignalingService.handleOffer(socketService, socket, { callId });
+    await jest.advanceTimersByTimeAsync(5000);
+    await offer;
+
+    expect(query).toHaveBeenLastCalledWith(
+      expect.stringContaining("SET status = 'missed'"),
+      [callId]
+    );
+    expect(socketService.emitToUser).toHaveBeenCalledWith(
+      callerId,
+      'call:callee_unavailable',
+      { callId }
+    );
+    expect(socket.emit).not.toHaveBeenCalledWith('call:calling', expect.anything());
+  });
+
   it('does not send an incoming-call event when the authenticated socket does not own the call', async () => {
     query.mockResolvedValueOnce({ rows: [] });
     const socket = { id: 'other-socket', emit: jest.fn() };

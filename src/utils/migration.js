@@ -3,6 +3,23 @@ const path = require('path');
 const { pool } = require('../config/db');
 const logger = require('./logger');
 
+const ensureCallsSchema = async () => {
+  const result = await pool.query("SELECT to_regclass('public.calls') AS calls_table");
+  if (!result.rows[0]?.calls_table) return;
+
+  await pool.query(`
+    ALTER TABLE public.calls
+      ADD COLUMN IF NOT EXISTS callee_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS call_type TEXT DEFAULT 'audio',
+      ADD COLUMN IF NOT EXISTS channel_name TEXT,
+      ADD COLUMN IF NOT EXISTS started_at TIMESTAMP WITH TIME ZONE,
+      ADD COLUMN IF NOT EXISTS ended_at TIMESTAMP WITH TIME ZONE,
+      ADD COLUMN IF NOT EXISTS duration_seconds INTEGER,
+      ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  `);
+  logger.info('✅ Migration de la table calls terminée');
+};
+
 /**
  * Exécute les migrations de la base de données
  */
@@ -10,6 +27,12 @@ const runMigrations = async () => {
   logger.info('⏳ Vérification des migrations de la base de données...');
 
   try {
+    try {
+      await ensureCallsSchema();
+    } catch (error) {
+      logger.error('❌ Erreur lors de la migration de la table calls:', error.message);
+    }
+
     const sqlPath = path.join(__dirname, '..', '..', 'database_setup.sql');
 
     if (!fs.existsSync(sqlPath)) {
@@ -109,4 +132,4 @@ const runMigrations = async () => {
   }
 };
 
-module.exports = { runMigrations };
+module.exports = { ensureCallsSchema, runMigrations };

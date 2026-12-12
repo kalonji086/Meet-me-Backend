@@ -116,9 +116,13 @@ AWS_S3_BUCKET=votre_bucket
 ### Messages
 - `GET /api/messages/:chatId` - Messages d'une conversation
 - `POST /api/messages` - Envoyer un message
+- `POST /api/messages/schedule` - Programmer un message texte (date ISO 8601)
+- `DELETE /api/messages/scheduled/:scheduledMessageId` - Annuler un message avant son envoi
 - `PUT /api/messages/:id` - Éditer un message
 - `DELETE /api/messages/:id` - Supprimer un message
 - `POST /api/messages/:id/translate` - Traduire un message
+
+Les messages programmés sont vérifiés chaque minute par le service d'automatisation, puis diffusés via l'événement Socket.IO `new_message`.
 
 ### Téléchargement
 - `POST /api/upload` - Télécharger un fichier

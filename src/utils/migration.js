@@ -79,6 +79,12 @@ const runMigrations = async () => {
       logger.info('✅ Migration Market Chat terminée');
     }
 
+    const scheduledMessagesSqlPath = path.join(__dirname, '..', '..', 'scripts', 'migration_scheduled_messages.sql');
+    if (fs.existsSync(scheduledMessagesSqlPath)) {
+      await pool.query(fs.readFileSync(scheduledMessagesSqlPath, 'utf8'));
+      logger.info('✅ Migration messages programmés terminée');
+    }
+
     // Initialisation des tables admin et du compte admin principal
     const adminController = require('../controllers/admin.controller');
     await adminController.ensureAdminTables();

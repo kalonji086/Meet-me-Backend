@@ -178,9 +178,110 @@ const getMessages = asyncHandler(async (req, res) => {
     [chatId, userId, limit, offset]
   );
 
+  const messages = result.rows.reverse();
+  if (Number(page) === 1) {
+    const scheduledResult = await query(
+      `SELECT s.id, s.chat_id, s.sender_id, s.content, 'text'::text AS type,
+              NULL::text AS file_url, s.status, s.scheduled_at,
+              s.scheduled_at AS created_at, s.metadata,
+              p.full_name AS sender_name, p.avatar_url AS sender_avatar,
+              p.is_verified AS sender_is_verified,
+              NULL::text AS media_file_url, NULL::text AS file_name,
+              NULL::integer AS file_size, NULL::text AS mime_type,
+              NULL::jsonb AS media_metadata
+       FROM public.scheduled_messages s
+       JOIN public.profiles p ON p.id = s.sender_id
+       WHERE s.chat_id = $1 AND s.sender_id = $2
+         AND s.status IN ('scheduled', 'processing', 'failed')
+       ORDER BY s.scheduled_at ASC`,
+      [chatId, userId]
+    );
+    messages.push(...scheduledResult.rows);
+    messages.sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
+  }
+
   res.json({
     success: true,
-    data: result.rows.reverse(), // On inverse pour avoir l'ordre chronologique dans l'UI
+    data: messages, // On inverse pour avoir l'ordre chronologique dans l'UI
+  });
+});
+
+/**
+ * @desc    Programmer un message texte
+ * @route   POST /api/messages/schedule
+ * @access  Private
+ */
+const scheduleMessage = asyncHandler(async (req, res) => {
+  const userId = req.userId;
+  const { chat: chatId, content, scheduledAt, metadata } = req.body;
+  const trimmedContent = typeof content === 'string' ? content.trim() : '';
+  const scheduledDate = typeof scheduledAt === 'string' ? new Date(scheduledAt) : null;
+
+  if (!chatId || !trimmedContent || trimmedContent.length > 10000) {
+    return res.status(400).json({
+      success: false,
+      error: 'Conversation et message texte valides requis.',
+    });
+  }
+
+  if (!scheduledDate || Number.isNaN(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now()) {
+    return res.status(400).json({
+      success: false,
+      error: 'La date programmée doit être dans le futur.',
+    });
+  }
+
+  const safeMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+  const result = await query(
+    `INSERT INTO public.scheduled_messages (chat_id, sender_id, content, scheduled_at, metadata)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING *`,
+    [chatId, userId, trimmedContent, scheduledDate.toISOString(), JSON.stringify(safeMetadata)]
+  );
+  const scheduledMessage = result.rows[0];
+
+  res.status(201).json({
+    success: true,
+    data: {
+      ...scheduledMessage,
+      type: 'text',
+      status: 'scheduled',
+      created_at: scheduledMessage.scheduled_at,
+    },
+  });
+});
+
+/**
+ * @desc    Annuler un message programmé
+ * @route   DELETE /api/messages/scheduled/:scheduledMessageId
+ * @access  Private
+ */
+const cancelScheduledMessage = asyncHandler(async (req, res) => {
+  const { scheduledMessageId } = req.params;
+  const userId = req.userId;
+  const result = await query(
+    `UPDATE public.scheduled_messages
+     SET status = 'cancelled', updated_at = NOW()
+     WHERE id = $1 AND sender_id = $2 AND status IN ('scheduled', 'failed')
+     RETURNING id`,
+    [scheduledMessageId, userId]
+  );
+
+  if (result.rows.length > 0) {
+    return res.json({ success: true, data: { id: result.rows[0].id } });
+  }
+
+  const existing = await query(
+    'SELECT status FROM public.scheduled_messages WHERE id = $1 AND sender_id = $2',
+    [scheduledMessageId, userId]
+  );
+  if (existing.rows.length === 0) {
+    return res.status(404).json({ success: false, error: 'Message programmé introuvable.' });
+  }
+
+  return res.status(409).json({
+    success: false,
+    error: 'Ce message ne peut plus être annulé.',
   });
 });
 
@@ -876,6 +977,8 @@ module.exports = {
   getChats,
   createChat,
   getMessages,
+  scheduleMessage,
+  cancelScheduledMessage,
   sendMessage,
   toggleArchive,
   toggleFavorite,

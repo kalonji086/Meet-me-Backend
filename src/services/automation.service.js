@@ -2,6 +2,7 @@ const cron = require('node-cron');
 const { query, pool } = require('../config/db');
 const mailService = require('./mail.service');
 const socketService = require('./socket.service');
+const notificationService = require('./notification.service');
 const logger = require('../utils/logger');
 
 class AutomationService {
@@ -15,6 +16,10 @@ class AutomationService {
     // 1. Chaque minute : Vérifier les envois programmés (Scheduled)
     cron.schedule('* * * * *', () => {
       this.processScheduledCampaigns();
+    });
+
+    cron.schedule('* * * * *', () => {
+      this.processScheduledMessages();
     });
 
     cron.schedule('* * * * *', () => {
@@ -33,6 +38,166 @@ class AutomationService {
 
     this.isInitialized = true;
     logger.info('🚀 Service d\'automatisation initialisé (Cron Jobs actifs)');
+  }
+
+  async processScheduledMessages() {
+    try {
+      await query(
+        `UPDATE public.scheduled_messages
+         SET status = CASE WHEN attempts >= 5 THEN 'failed' ELSE 'scheduled' END,
+             updated_at = NOW(),
+             last_error = CASE WHEN attempts >= 5 THEN 'Nombre maximal de tentatives atteint.' ELSE last_error END
+         WHERE status = 'processing' AND updated_at < NOW() - INTERVAL '10 minutes'`
+      );
+
+      const due = await query(`
+        WITH due AS (
+          SELECT id
+          FROM public.scheduled_messages
+          WHERE status = 'scheduled' AND scheduled_at <= NOW()
+          ORDER BY scheduled_at
+          LIMIT 20
+          FOR UPDATE SKIP LOCKED
+        )
+        UPDATE public.scheduled_messages AS schedule
+        SET status = 'processing', attempts = attempts + 1, updated_at = NOW()
+        FROM due
+        WHERE schedule.id = due.id
+        RETURNING schedule.id
+      `);
+
+      for (const scheduledMessage of due.rows) {
+        const client = await pool.connect();
+        let message = null;
+        try {
+          await client.query('BEGIN');
+          const current = await client.query(
+            `SELECT id, chat_id, sender_id, content, metadata
+             FROM public.scheduled_messages
+             WHERE id = $1 AND status = 'processing'
+             FOR UPDATE`,
+            [scheduledMessage.id]
+          );
+          if (current.rows.length === 0) {
+            await client.query('ROLLBACK');
+            continue;
+          }
+
+          const scheduled = current.rows[0];
+          const membership = await client.query(
+            'SELECT 1 FROM public.chat_participants WHERE chat_id = $1 AND user_id = $2',
+            [scheduled.chat_id, scheduled.sender_id]
+          );
+          if (membership.rows.length === 0) {
+            await client.query(
+              `UPDATE public.scheduled_messages
+               SET status = 'cancelled', updated_at = NOW(),
+                   last_error = 'L’expéditeur ne participe plus à cette conversation.'
+               WHERE id = $1`,
+              [scheduled.id]
+            );
+            await client.query('COMMIT');
+            continue;
+          }
+
+          const messageResult = await client.query(
+            `INSERT INTO public.messages (chat_id, sender_id, content, type, metadata)
+             VALUES ($1, $2, $3, 'text', $4)
+             RETURNING *`,
+            [
+              scheduled.chat_id,
+              scheduled.sender_id,
+              scheduled.content,
+              JSON.stringify({
+                ...(scheduled.metadata || {}),
+                scheduled_message_id: scheduled.id,
+              }),
+            ]
+          );
+          await client.query(
+            `UPDATE public.scheduled_messages
+             SET status = 'sent', sent_message_id = $2, updated_at = NOW(), last_error = NULL
+             WHERE id = $1`,
+            [scheduled.id, messageResult.rows[0].id]
+          );
+          await client.query('COMMIT');
+          message = messageResult.rows[0];
+        } catch (error) {
+          await client.query('ROLLBACK').catch((rollbackError) => {
+            logger.error(`Échec de l'annulation de la transaction ${scheduledMessage.id}:`, rollbackError);
+          });
+          await query(
+            `UPDATE public.scheduled_messages
+             SET status = CASE WHEN attempts >= 5 THEN 'failed' ELSE 'scheduled' END,
+                 updated_at = NOW(), last_error = $2
+             WHERE id = $1 AND status = 'processing'`,
+            [scheduledMessage.id, String(error.message || error).slice(0, 1000)]
+          ).catch((updateError) => {
+            logger.error(`Échec de la mise à jour du message programmé ${scheduledMessage.id}:`, updateError);
+          });
+          logger.error(`Échec de l'envoi du message programmé ${scheduledMessage.id}:`, error);
+        } finally {
+          client.release();
+        }
+
+        if (!message) continue;
+
+        try {
+          const [participants, sender] = await Promise.all([
+            query(
+              `SELECT p.id, p.push_token,
+                      (SELECT COUNT(*)
+                       FROM public.messages m
+                       JOIN public.chat_participants cp2 ON cp2.chat_id = m.chat_id
+                       WHERE cp2.user_id = p.id
+                         AND m.sender_id != cp2.user_id
+                         AND m.status != 'read'
+                         AND (m.deleted_for_users IS NULL OR NOT (cp2.user_id = ANY(m.deleted_for_users)))
+                      ) AS unread_count
+               FROM public.chat_participants cp
+               JOIN public.profiles p ON p.id = cp.user_id
+               WHERE cp.chat_id = $1`,
+              [message.chat_id]
+            ),
+            query('SELECT full_name, avatar_url FROM public.profiles WHERE id = $1', [message.sender_id]),
+          ]);
+          const senderName = sender.rows[0]?.full_name || 'Utilisateur';
+          const payload = {
+            ...message,
+            chat_id: message.chat_id,
+            sender_name: senderName,
+            sender_avatar: sender.rows[0]?.avatar_url || null,
+          };
+
+          for (const participant of participants.rows) {
+            try {
+              socketService.sendToUser(participant.id, 'new_message', payload);
+            } catch (error) {
+              logger.error(`Échec de diffusion du message programmé ${message.id} à ${participant.id}:`, error);
+            }
+            if (String(participant.id) !== String(message.sender_id) && participant.push_token) {
+              const badgeCount = Number.parseInt(String(participant.unread_count || 0), 10);
+              try {
+                Promise.resolve(notificationService.sendNotification(participant.push_token, {
+                  title: senderName,
+                  body: message.content,
+                  data: { chatId: message.chat_id, type: 'new_message', badge: badgeCount },
+                  badge: badgeCount,
+                })).catch((error) => {
+                  logger.error(`Échec de notification pour le message programmé ${message.id}:`, error);
+                });
+              } catch (error) {
+                logger.error(`Échec de notification pour le message programmé ${message.id}:`, error);
+              }
+            }
+          }
+        } catch (error) {
+          logger.error(`Le message ${message.id} a été enregistré mais les notifications ont échoué:`, error);
+        }
+      }
+    } catch (error) {
+      logger.error('Erreur processScheduledMessages:', error);
+    }
   }
 
   /**

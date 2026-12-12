@@ -19,6 +19,18 @@ router.get('/:chatId', checkChatParticipation, chatController.getMessages);
 router.put('/:chatId/read', checkChatParticipation, chatController.markAsRead);
 
 /**
+ * @route   POST /api/messages/schedule
+ * @desc    Programmer l'envoi d'un message texte
+ */
+router.post('/schedule', checkChatParticipation, chatController.scheduleMessage);
+
+/**
+ * @route   DELETE /api/messages/scheduled/:scheduledMessageId
+ * @desc    Annuler un message programmé avant son envoi
+ */
+router.delete('/scheduled/:scheduledMessageId', chatController.cancelScheduledMessage);
+
+/**
  * @route   POST /api/messages
  * @desc    Envoyer un message
  */

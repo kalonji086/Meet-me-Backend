@@ -291,6 +291,13 @@ BEGIN
   END IF;
 END $$;
 
+ALTER TABLE public.calls
+  ADD COLUMN IF NOT EXISTS call_type TEXT DEFAULT 'audio',
+  ADD COLUMN IF NOT EXISTS channel_name TEXT,
+  ADD COLUMN IF NOT EXISTS started_at TIMESTAMP WITH TIME ZONE,
+  ADD COLUMN IF NOT EXISTS ended_at TIMESTAMP WITH TIME ZONE,
+  ADD COLUMN IF NOT EXISTS duration_seconds INTEGER;
+
 CREATE TABLE IF NOT EXISTS public.blocked_users (
   blocker_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE,
   blocked_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE,

@@ -2,7 +2,7 @@ const logger = require('../utils/logger');
 const { query } = require('../config/db');
 const config = require('../../config/config');
 const notificationService = require('./notification.service');
-const { markMessagesAsRead } = require('./message-read.service');
+const { countUnreadMessages, markMessagesAsRead } = require('./message-read.service');
 const callSignalingService = require('./call-signaling.service');
 const jwt = require('jsonwebtoken');
 const deviceSessionService = require('./device-session.service');
@@ -566,11 +566,18 @@ class SocketService {
         [chatId, userId]
       );
 
-      participantsResult.rows.forEach(row => {
+      for (const row of participantsResult.rows) {
         const participantId = row.user_id;
         const participantSocketId = this.userSockets.get(participantId.toString());
         
         if (participantSocketId) {
+          try {
+            const unreadCount = await countUnreadMessages(participantId);
+            this.sendToUser(participantId, 'unread_count_updated', { unreadCount });
+          } catch (error) {
+            logger.error(`Impossible de compter les messages non lus pour ${participantId}:`, error);
+          }
+
           // Envoyer une notification push (si configuré)
           this.sendPushNotification(participantId, {
             title: sender.full_name,
@@ -578,7 +585,7 @@ class SocketService {
             data: { chatId, messageId: message.id },
           });
         }
-      });
+      }
 
       logger.socket('message_sent', socket.id, {
         chatId,
@@ -1087,11 +1094,17 @@ class SocketService {
       });
 
       if (notification.push_token) {
+        let badgeCount;
+        try {
+          badgeCount = await countUnreadMessages(notification.admin_id);
+        } catch (error) {
+          logger.error(`Impossible de compter les messages non lus pour ${notification.admin_id}:`, error);
+        }
         await notificationService.sendNotification(notification.push_token, {
           title,
           body,
           data,
-          badge: notification.unread_count,
+          ...(badgeCount === undefined ? {} : { badge: badgeCount }),
         });
       }
     }

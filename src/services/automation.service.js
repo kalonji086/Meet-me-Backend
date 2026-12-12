@@ -163,19 +163,35 @@ class AutomationService {
           };
 
           for (const participant of participants.rows) {
+            const isRecipient = String(participant.id) !== String(message.sender_id);
+            const isOnline = typeof socketService.isUserOnline === 'function'
+              && socketService.isUserOnline(participant.id);
+            let badgeCount;
+            if (isRecipient && (participant.push_token || isOnline)) {
+              try {
+                badgeCount = await countUnreadMessages(participant.id);
+              } catch (error) {
+                logger.error(`Impossible de compter les messages non lus pour ${participant.id}:`, error);
+              }
+            }
+
             try {
-              socketService.sendToUser(participant.id, 'new_message', payload);
+              socketService.sendToUser(participant.id, 'new_message', {
+                ...payload,
+                ...(badgeCount === undefined ? {} : { unread_count: badgeCount }),
+              });
             } catch (error) {
               logger.error(`Échec de diffusion du message programmé ${message.id} à ${participant.id}:`, error);
             }
-            if (String(participant.id) !== String(message.sender_id) && participant.push_token) {
-              const badgeCount = await countUnreadMessages(participant.id);
+            if (isRecipient && participant.push_token) {
+              const data = { chatId: message.chat_id, type: 'new_message' };
+              if (badgeCount !== undefined) data.badge = badgeCount;
               try {
                 Promise.resolve(notificationService.sendNotification(participant.push_token, {
                   title: senderName,
                   body: message.content,
-                  data: { chatId: message.chat_id, type: 'new_message', badge: badgeCount },
-                  badge: badgeCount,
+                  data,
+                  ...(badgeCount === undefined ? {} : { badge: badgeCount }),
                 })).catch((error) => {
                   logger.error(`Échec de notification pour le message programmé ${message.id}:`, error);
                 });

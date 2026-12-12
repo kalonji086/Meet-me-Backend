@@ -79,7 +79,12 @@ describe('scheduled message delivery', () => {
     expect(socketService.sendToUser).toHaveBeenCalledWith(
       recipientId,
       'new_message',
-      expect.objectContaining({ id: messageId, chat_id: chatId, sender_name: 'Sender' })
+      expect.objectContaining({
+        id: messageId,
+        chat_id: chatId,
+        sender_name: 'Sender',
+        unread_count: 3,
+      })
     );
     expect(notificationService.sendNotification).toHaveBeenCalledWith(
       'ExponentPushToken[test]',

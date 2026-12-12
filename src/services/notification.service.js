@@ -17,16 +17,19 @@ class NotificationService {
       return;
     }
 
-    const messages = [{
+    const message = {
       to: pushToken,
       sound: 'default',
       title: payload.title,
       body: payload.body,
       data: payload.data || {},
-      badge: payload.badge || 0,
       priority: 'high',
       channelId: 'default',
-    }];
+    };
+    if (Number.isInteger(payload.badge) && payload.badge >= 0) {
+      message.badge = payload.badge;
+    }
+    const messages = [message];
 
     try {
       const chunks = this.expo.chunkPushNotifications(messages);

@@ -394,15 +394,27 @@ const sendMessage = asyncHandler(async (req, res) => {
     sender_avatar: senderResult.rows[0]?.avatar_url || null,
   };
 
+  const unreadCountsByUser = new Map();
   for (const row of participantsResult.rows) {
-    if (row.push_token) {
-      const badgeCount = await countUnreadMessages(row.id);
+    const isOnline = typeof socketService.isUserOnline === 'function' && socketService.isUserOnline(row.id);
+    if (!row.push_token && !isOnline) continue;
 
+    let badgeCount;
+    try {
+      badgeCount = await countUnreadMessages(row.id);
+      unreadCountsByUser.set(String(row.id), badgeCount);
+    } catch (error) {
+      logger.error(`Impossible de compter les messages non lus pour ${row.id}:`, error);
+    }
+
+    if (row.push_token) {
+      const data = { chatId, type: 'new_message' };
+      if (badgeCount !== undefined) data.badge = badgeCount;
       notificationService.sendNotification(row.push_token, {
         title: senderName,
         body: type === 'text' ? content : `📷 Image`,
-        data: { chatId, type: 'new_message', badge: badgeCount },
-        badge: badgeCount
+        data,
+        ...(badgeCount === undefined ? {} : { badge: badgeCount }),
       });
     }
   }
@@ -415,7 +427,11 @@ const sendMessage = asyncHandler(async (req, res) => {
   });
 
   participantsResult.rows.forEach((participant) => {
-    socketService.sendToUser(participant.id, 'new_message', messageWithSender);
+    const unreadCount = unreadCountsByUser.get(String(participant.id));
+    socketService.sendToUser(participant.id, 'new_message', {
+      ...messageWithSender,
+      ...(unreadCount === undefined ? {} : { unread_count: unreadCount }),
+    });
   });
   socketService.sendToUser(userId, 'new_message', messageWithSender);
 

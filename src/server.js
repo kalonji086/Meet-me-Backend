@@ -108,8 +108,9 @@ class Server {
 
     // Protection contre les hackers et le spam (Rate Limiting)
     const limiter = rateLimit({
-      windowMs: 15 * 60 * 1000, // 15 minutes
-      max: 100, // Limite chaque IP à 100 requêtes par fenêtre
+      windowMs: config.rateLimit.windowMs,
+      max: config.rateLimit.maxRequests,
+      skip: (req) => /^\/api\/(?:chats|messages)(?:\/|$)/.test(req.originalUrl.split('?')[0]),
       standardHeaders: true,
       legacyHeaders: false,
       skip: (req) => /^\/api\/(?:chats|messages)(?:\/|$)/.test(req.originalUrl.split('?')[0]),

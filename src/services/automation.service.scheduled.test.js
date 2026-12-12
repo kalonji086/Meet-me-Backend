@@ -9,11 +9,13 @@ jest.mock('./socket.service', () => ({
   sendToUser: jest.fn()
 }));
 jest.mock('./notification.service', () => ({ sendNotification: jest.fn() }));
+jest.mock('./message-read.service', () => ({ countUnreadMessages: jest.fn() }));
 jest.mock('../utils/logger', () => ({ error: jest.fn(), info: jest.fn(), warn: jest.fn() }));
 
 const { query, pool } = require('../config/db');
 const socketService = require('./socket.service');
 const notificationService = require('./notification.service');
+const { countUnreadMessages } = require('./message-read.service');
 const automationService = require('./automation.service');
 
 const scheduledMessageId = '11111111-1111-4111-8111-111111111111';
@@ -24,6 +26,7 @@ const messageId = '55555555-5555-4555-8555-555555555555';
 
 beforeEach(() => {
   jest.clearAllMocks();
+  countUnreadMessages.mockResolvedValue(0);
 });
 
 describe('scheduled message delivery', () => {
@@ -59,7 +62,7 @@ describe('scheduled message delivery', () => {
       if (sql.includes('FROM public.chat_participants')) {
         return { rows: [
           { id: senderId, push_token: null },
-          { id: recipientId, push_token: 'ExponentPushToken[test]', unread_count: 3 }
+          { id: recipientId, push_token: 'ExponentPushToken[test]' }
         ] };
       }
       if (sql.includes('SELECT full_name, avatar_url FROM public.profiles')) {
@@ -67,6 +70,7 @@ describe('scheduled message delivery', () => {
       }
       return { rows: [] };
     });
+    countUnreadMessages.mockResolvedValue(3);
 
     await automationService.processScheduledMessages();
 

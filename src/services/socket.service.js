@@ -2,6 +2,7 @@ const logger = require('../utils/logger');
 const { query } = require('../config/db');
 const config = require('../../config/config');
 const notificationService = require('./notification.service');
+const { markMessagesAsRead } = require('./message-read.service');
 const jwt = require('jsonwebtoken');
 const deviceSessionService = require('./device-session.service');
 const { ensureSchoolParentLinks } = require('../utils/schoolParentLinks');
@@ -592,35 +593,57 @@ class SocketService {
         return;
       }
 
-      const { messageId } = data;
-
-      // Mettre à jour le statut du message
-      const result = await query(
-        "UPDATE public.messages SET status = 'read' WHERE id = $1 RETURNING sender_id, chat_id",
-        [messageId]
-      );
-
-      const message = result.rows[0];
-      
-      if (!message) {
-        socket.emit('error', { error: 'Message non trouvé' });
+      const { messageId } = data || {};
+      if (!messageId) {
+        socket.emit('error', { error: 'Identifiant de message manquant' });
         return;
       }
 
-      // Notifier l'expéditeur que son message a été lu
-      const senderSocketId = this.userSockets.get(message.sender_id.toString());
-      
-      if (senderSocketId && senderSocketId !== socket.id) {
-        this.io.to(senderSocketId).emit('message_read', {
+      const result = await query(
+        `SELECT m.id, m.sender_id, m.chat_id
+         FROM public.messages m
+         JOIN public.chat_participants cp ON cp.chat_id = m.chat_id
+         WHERE m.id = $1 AND cp.user_id = $2`,
+        [messageId, userId]
+      );
+      const message = result.rows[0];
+
+      if (!message) {
+        socket.emit('error', { error: 'Message non trouvé ou accès refusé' });
+        return;
+      }
+
+      if (String(message.sender_id) === String(userId)) {
+        socket.emit('error', { error: 'Vous ne pouvez pas marquer votre propre message comme lu' });
+        return;
+      }
+
+      const profile = await query(
+        'SELECT privacy_settings FROM public.profiles WHERE id = $1',
+        [userId]
+      );
+      const privacySettings = profile.rows[0]?.privacy_settings || {};
+      const readReceiptsEnabled = privacySettings.read_receipts !== false;
+      const { newlyReadMessageIds, unreadCount } = await markMessagesAsRead(
+        message.chat_id,
+        userId,
+        readReceiptsEnabled,
+        messageId
+      );
+
+      if (readReceiptsEnabled && newlyReadMessageIds.length > 0) {
+        this.sendToUser(message.sender_id, 'message_read', {
           messageId,
           readBy: userId,
           readAt: new Date(),
         });
       }
 
+      this.sendToUser(userId, 'unread_count_updated', { unreadCount });
       socket.emit('marked_as_read', {
         success: true,
         messageId,
+        unreadCount,
       });
 
     } catch (error) {

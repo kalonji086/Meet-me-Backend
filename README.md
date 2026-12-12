@@ -124,6 +124,8 @@ AWS_S3_BUCKET=votre_bucket
 
 Les messages programmés sont vérifiés chaque minute par le service d'automatisation, puis diffusés via l'événement Socket.IO `new_message`.
 
+Les lectures sont suivies par utilisateur afin que les compteurs non lus et les badges push restent corrects dans les conversations de groupe. La migration `migration_message_read_receipts.sql` est exécutée au démarrage du backend.
+
 ### Téléchargement
 - `POST /api/upload` - Télécharger un fichier
 - `POST /api/upload/audio` - Télécharger un audio

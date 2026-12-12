@@ -8,6 +8,7 @@ const notificationService = require('../services/notification.service');
 const translationService = require('../services/translation.service');
 const socketService = require('../services/socket.service');
 const storageService = require('../services/storage.service');
+const { countUnreadMessages, markMessagesAsRead } = require('../services/message-read.service');
 
 /**
  * @desc    Obtenir la liste des conversations
@@ -51,8 +52,13 @@ const getChats = asyncHandler(async (req, res) => {
           FROM public.messages m
           WHERE m.chat_id = c.id
             AND m.sender_id != $1
+            AND m.created_at >= cp.joined_at
             AND m.status != 'read'
             AND (m.deleted_for_users IS NULL OR NOT ($1 = ANY(m.deleted_for_users)))
+            AND NOT EXISTS (
+              SELECT 1 FROM public.message_reads mr
+              WHERE mr.message_id = m.id AND mr.user_id = $1
+            )
         ) as unread_count
      FROM public.chats c
      JOIN public.chat_participants cp ON c.id = cp.chat_id
@@ -390,17 +396,7 @@ const sendMessage = asyncHandler(async (req, res) => {
 
   for (const row of participantsResult.rows) {
     if (row.push_token) {
-      // Compter les messages non lus pour ce destinataire spécifique (Total Badge)
-      const unreadResult = await query(
-        `SELECT COUNT(*) as count FROM public.messages m
-         JOIN public.chat_participants cp ON m.chat_id = cp.chat_id
-         WHERE cp.user_id = $1
-           AND m.sender_id != cp.user_id
-           AND m.status != 'read'
-           AND (m.deleted_for_users IS NULL OR NOT ($1 = ANY(m.deleted_for_users)))`,
-        [row.id]
-      );
-      const badgeCount = Number.parseInt(unreadResult.rows[0].count, 10);
+      const badgeCount = await countUnreadMessages(row.id);
 
       notificationService.sendNotification(row.push_token, {
         title: senderName,
@@ -453,19 +449,10 @@ const markAsRead = asyncHandler(async (req, res) => {
     return res.status(403).json({ success: false, error: 'Accès interdit à cette conversation.' });
   }
 
-  if (settings.read_receipts === false) {
-    return res.json({ success: true, message: 'Lecture non marquée (confidentialité active)' });
-  }
+  const readReceiptsEnabled = settings.read_receipts !== false;
+  const { newlyReadMessageIds, unreadCount } = await markMessagesAsRead(chatId, userId, readReceiptsEnabled);
 
-  const updatedMessages = await query(
-    `UPDATE public.messages
-     SET status = 'read'
-     WHERE chat_id = $1 AND sender_id != $2 AND status != 'read'
-     RETURNING id`,
-    [chatId, userId]
-  );
-
-  if (updatedMessages.rowCount > 0) {
+  if (newlyReadMessageIds.length > 0) {
     const participants = await query(
       'SELECT user_id FROM public.chat_participants WHERE chat_id = $1',
       [chatId]
@@ -475,7 +462,14 @@ const markAsRead = asyncHandler(async (req, res) => {
     }
   }
 
-  res.json({ success: true, message: 'Messages marqués comme lus' });
+  socketService.sendToUser(userId, 'unread_count_updated', { unreadCount });
+  res.json({
+    success: true,
+    data: { unread_count: unreadCount },
+    message: readReceiptsEnabled
+      ? 'Messages marqués comme lus'
+      : 'Messages marqués comme lus, confirmation masquée par les paramètres de confidentialité',
+  });
 });
 
 /**

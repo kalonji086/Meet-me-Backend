@@ -85,6 +85,12 @@ const runMigrations = async () => {
       logger.info('✅ Migration messages programmés terminée');
     }
 
+    const messageReadsSqlPath = path.join(__dirname, '..', '..', 'scripts', 'migration_message_read_receipts.sql');
+    if (fs.existsSync(messageReadsSqlPath)) {
+      await pool.query(fs.readFileSync(messageReadsSqlPath, 'utf8'));
+      logger.info('✅ Migration accusés de lecture terminée');
+    }
+
     // Initialisation des tables admin et du compte admin principal
     const adminController = require('../controllers/admin.controller');
     await adminController.ensureAdminTables();

@@ -3,6 +3,7 @@ const { query, pool } = require('../config/db');
 const mailService = require('./mail.service');
 const socketService = require('./socket.service');
 const notificationService = require('./notification.service');
+const { countUnreadMessages } = require('./message-read.service');
 const logger = require('../utils/logger');
 
 class AutomationService {
@@ -145,15 +146,7 @@ class AutomationService {
         try {
           const [participants, sender] = await Promise.all([
             query(
-              `SELECT p.id, p.push_token,
-                      (SELECT COUNT(*)
-                       FROM public.messages m
-                       JOIN public.chat_participants cp2 ON cp2.chat_id = m.chat_id
-                       WHERE cp2.user_id = p.id
-                         AND m.sender_id != cp2.user_id
-                         AND m.status != 'read'
-                         AND (m.deleted_for_users IS NULL OR NOT (cp2.user_id = ANY(m.deleted_for_users)))
-                      ) AS unread_count
+              `SELECT p.id, p.push_token
                FROM public.chat_participants cp
                JOIN public.profiles p ON p.id = cp.user_id
                WHERE cp.chat_id = $1`,
@@ -176,7 +169,7 @@ class AutomationService {
               logger.error(`Échec de diffusion du message programmé ${message.id} à ${participant.id}:`, error);
             }
             if (String(participant.id) !== String(message.sender_id) && participant.push_token) {
-              const badgeCount = Number.parseInt(String(participant.unread_count || 0), 10);
+              const badgeCount = await countUnreadMessages(participant.id);
               try {
                 Promise.resolve(notificationService.sendNotification(participant.push_token, {
                   title: senderName,

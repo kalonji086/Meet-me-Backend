@@ -3,6 +3,7 @@ const { asyncHandler } = require('../middleware/error.middleware');
 const logger = require('../utils/logger');
 const socketService = require('../services/socket.service');
 const deviceSessionService = require('../services/device-session.service');
+const { countUnreadMessages } = require('../services/message-read.service');
 const bcrypt = require('bcryptjs');
 
 /**
@@ -409,15 +410,7 @@ const clearCurrentLocation = asyncHandler(async (req, res) => {
 });
 
 const getBadges = asyncHandler(async (req, res) => {
-  const msgRes = await query(
-    `SELECT COUNT(*) FROM public.messages m
-     JOIN public.chat_participants cp ON m.chat_id = cp.chat_id
-     WHERE cp.user_id = $1
-       AND m.sender_id != $1
-       AND m.status != 'read'
-       AND (m.deleted_for_users IS NULL OR NOT ($1 = ANY(m.deleted_for_users)))`,
-    [req.userId]
-  );
+  const messageCount = await countUnreadMessages(req.userId);
   let notifications = 0;
   if (req.user?.is_global_admin) {
     const notificationRes = await query(
@@ -429,7 +422,7 @@ const getBadges = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     data: {
-      messages: Number.parseInt(msgRes.rows[0].count, 10),
+      messages: messageCount,
       notifications,
       calls: 0,
       status: 0,

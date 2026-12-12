@@ -8,6 +8,7 @@ Backend Node.js/Express pour l'application de chat Acemia avec traduction en tem
 - **Authentification sécurisée** (JWT, bcrypt)
 - **Gestion des utilisateurs** (profils, langues préférées)
 - **Messagerie en temps réel** (WebSocket avec Socket.IO)
+- **Appels audio et vidéo Agora** (jetons RTC et signalisation authentifiée)
 - **Traduction des messages** (Google Translate API / DeepL)
 - **Stockage des fichiers** (AWS S3 ou local)
 - **Base de données** (Postgres via Supabase)
@@ -15,7 +16,6 @@ Backend Node.js/Express pour l'application de chat Acemia avec traduction en tem
 
 ### 🔄 En Cours
 - Notifications push (Firebase Cloud Messaging)
-- Appels audio/vidéo
 - Analytics et monitoring
 
 ## 🏗️ Architecture
@@ -81,6 +81,10 @@ DATABASE_URL=postgres://...
 JWT_SECRET=votre_secret_jwt
 JWT_EXPIRE=7d
 
+# Agora (appels audio/vidéo)
+AGORA_APP_ID=votre_app_id
+AGORA_APP_CERTIFICATE=votre_app_certificate
+
 # APIs de traduction
 GOOGLE_TRANSLATE_API_KEY=votre_cle_google
 DEEPL_API_KEY=votre_cle_deepl
@@ -112,6 +116,13 @@ AWS_S3_BUCKET=votre_bucket
 - `GET /api/chats/:id` - Détails d'une conversation
 - `PUT /api/chats/:id` - Mettre à jour une conversation
 - `DELETE /api/chats/:id` - Supprimer une conversation
+
+### Appels audio et vidéo
+- `POST /api/calls` - Créer un appel audio ou vidéo et obtenir un jeton Agora
+- `POST /api/calls/:callId/token` - Obtenir un jeton Agora pour un appel actif auquel on participe
+- `GET /api/calls/history` - Historique des appels de l'utilisateur authentifié
+- La signalisation Socket.IO utilise `call:offer`, `call:ringing`, `call:accept`, `call:reject` et `call:hangup`.
+- Les appels ne sont autorisés qu'entre membres d'une conversation privée sans blocage; l'application mobile doit être connectée pour recevoir la sonnerie.
 
 ### Messages
 - `GET /api/messages/:chatId` - Messages d'une conversation

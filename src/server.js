@@ -19,6 +19,7 @@ const uploadRoutes = require('./routes/upload.routes');
 const userRoutes = require('./routes/user.routes');
 const chatRoutes = require('./routes/chat.routes');
 const messageRoutes = require('./routes/message.routes');
+const callRoutes = require('./routes/call.routes');
 const statusRoutes = require('./routes/status.routes');
 const adminRoutes = require('./routes/admin.routes');
 const marketRoutes = require('./routes/market.routes');
@@ -200,6 +201,7 @@ class Server {
     this.app.use('/api/users', userRoutes);
     this.app.use('/api/chats', chatRoutes);
     this.app.use('/api/messages', messageRoutes);
+    this.app.use('/api/calls', callRoutes);
     this.app.use('/api/statuses', statusRoutes);
     this.app.use('/api/admin', adminRoutes);
     this.app.use('/api/market', marketRoutes);

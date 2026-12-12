@@ -3,6 +3,7 @@ const { query } = require('../config/db');
 const config = require('../../config/config');
 const notificationService = require('./notification.service');
 const { markMessagesAsRead } = require('./message-read.service');
+const callSignalingService = require('./call-signaling.service');
 const jwt = require('jsonwebtoken');
 const deviceSessionService = require('./device-session.service');
 const { ensureSchoolParentLinks } = require('../utils/schoolParentLinks');
@@ -107,6 +108,22 @@ class SocketService {
       // Marquer un message comme délivré
       socket.on('mark_as_delivered', async (data) => {
         await this.handleMarkAsDelivered(socket, data);
+      });
+
+      socket.on('call:offer', (data) => {
+        void callSignalingService.handleOffer(this, socket, data);
+      });
+      socket.on('call:ringing', (data) => {
+        void callSignalingService.handleRinging(this, socket, data);
+      });
+      socket.on('call:accept', (data) => {
+        void callSignalingService.handleAccept(this, socket, data);
+      });
+      socket.on('call:reject', (data) => {
+        void callSignalingService.handleReject(this, socket, data);
+      });
+      socket.on('call:hangup', (data) => {
+        void callSignalingService.handleHangup(this, socket, data);
       });
 
       // Réagir à un message

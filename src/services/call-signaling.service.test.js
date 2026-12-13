@@ -4,8 +4,10 @@ jest.mock('../utils/logger', () => ({
   info: jest.fn(),
   warn: jest.fn(),
 }));
+jest.mock('./notification.service', () => ({ sendNotification: jest.fn().mockResolvedValue(undefined) }));
 
 const { query } = require('../config/db');
+const notificationService = require('./notification.service');
 const callSignalingService = require('./call-signaling.service');
 
 const callerId = '11111111-1111-4111-8111-111111111111';
@@ -35,6 +37,7 @@ describe('call signaling', () => {
         status: 'offered',
         caller_name: 'Caller',
         caller_avatar: null,
+        callee_push_token: 'ExponentPushToken[test]',
       }],
     });
     const socket = { id: 'caller-socket', emit: jest.fn() };
@@ -54,6 +57,10 @@ describe('call signaling', () => {
       channelName: 'call_test',
     }));
     expect(socket.emit).toHaveBeenCalledWith('call:calling', { callId });
+    expect(notificationService.sendNotification).toHaveBeenCalledWith(
+      'ExponentPushToken[test]',
+      expect.objectContaining({ channelId: 'calls', data: expect.objectContaining({ type: 'incoming_call', callId }) })
+    );
   });
 
   it('retries delivery while the callee socket is authenticating', async () => {
@@ -67,26 +74,70 @@ describe('call signaling', () => {
         status: 'offered',
         caller_name: 'Caller',
         caller_avatar: null,
+        callee_push_token: null,
       }],
     });
     const socket = { id: 'caller-socket', emit: jest.fn() };
     const socketService = {
       connectedUsers: new Map([[socket.id, callerId]]),
-      isUserOnline: jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
-      emitToUser: jest.fn(() => true),
+      isUserOnline: jest.fn(() => true),
+      emitToUser: jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
     };
 
     const offer = callSignalingService.handleOffer(socketService, socket, { callId });
     await jest.advanceTimersByTimeAsync(250);
     await offer;
 
-    expect(socketService.isUserOnline).toHaveBeenCalledTimes(2);
+    expect(socketService.isUserOnline).toHaveBeenCalledTimes(3);
     expect(socketService.emitToUser).toHaveBeenCalledWith(
       calleeId,
       'call:ring',
       expect.objectContaining({ callId, callType: 'video' })
     );
     expect(socket.emit).toHaveBeenCalledWith('call:calling', { callId });
+  });
+
+  it('sends an incoming-call push when the callee socket is offline', async () => {
+    query.mockResolvedValueOnce({
+      rows: [{
+        id: callId,
+        caller_id: callerId,
+        callee_id: calleeId,
+        call_type: 'audio',
+        channel_name: 'call_test',
+        status: 'offered',
+        caller_name: 'Caller',
+        caller_avatar: null,
+        callee_push_token: 'ExponentPushToken[test]',
+      }],
+    });
+    const socket = { id: 'caller-socket', emit: jest.fn() };
+    const socketService = {
+      connectedUsers: new Map([[socket.id, callerId]]),
+      isUserOnline: jest.fn(() => false),
+      emitToUser: jest.fn(),
+    };
+
+    await callSignalingService.handleOffer(socketService, socket, { callId });
+
+    expect(notificationService.sendNotification).toHaveBeenCalledWith(
+      'ExponentPushToken[test]',
+      expect.objectContaining({
+        title: 'Caller',
+        body: 'Appel audio entrant',
+        channelId: 'calls',
+        ttl: 30,
+        data: expect.objectContaining({
+          type: 'incoming_call',
+          callId,
+          callType: 'audio',
+          fromUserId: callerId,
+          channelName: 'call_test',
+        }),
+      })
+    );
+    expect(socket.emit).toHaveBeenCalledWith('call:calling', { callId });
+    expect(callSignalingService.timeouts.has(callId)).toBe(true);
   });
 
   it('reports the callee unavailable after the delivery window expires', async () => {

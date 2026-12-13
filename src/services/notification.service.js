@@ -23,9 +23,12 @@ class NotificationService {
       title: payload.title,
       body: payload.body,
       data: payload.data || {},
-      priority: 'high',
-      channelId: 'default',
+      priority: payload.priority || 'high',
+      channelId: payload.channelId || 'messages',
     };
+    if (Number.isInteger(payload.ttl) && payload.ttl > 0) {
+      message.ttl = payload.ttl;
+    }
     if (Number.isInteger(payload.badge) && payload.badge >= 0) {
       message.badge = payload.badge;
     }

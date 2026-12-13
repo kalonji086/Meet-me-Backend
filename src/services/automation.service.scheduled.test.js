@@ -91,7 +91,7 @@ describe('scheduled message delivery', () => {
       expect.objectContaining({
         body: 'À bientôt',
         badge: 3,
-        data: { chatId, type: 'new_message', badge: 3 }
+        data: { chatId, type: 'new_message', badge: '3' }
       })
     );
   });

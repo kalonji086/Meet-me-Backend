@@ -96,7 +96,7 @@ describe('unread badge count for new messages', () => {
       'ExponentPushToken[test]',
       expect.objectContaining({
         badge: 4,
-        data: { chatId, type: 'new_message', badge: 4 },
+        data: { chatId, type: 'new_message', badge: '4' },
       })
     );
   });

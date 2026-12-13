@@ -409,7 +409,7 @@ const sendMessage = asyncHandler(async (req, res) => {
 
     if (row.push_token) {
       const data = { chatId, type: 'new_message' };
-      if (badgeCount !== undefined) data.badge = badgeCount;
+      if (badgeCount !== undefined) data.badge = String(badgeCount);
       notificationService.sendNotification(row.push_token, {
         title: senderName,
         body: type === 'text' ? content : `📷 Image`,

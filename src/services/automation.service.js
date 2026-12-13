@@ -185,7 +185,7 @@ class AutomationService {
             }
             if (isRecipient && participant.push_token) {
               const data = { chatId: message.chat_id, type: 'new_message' };
-              if (badgeCount !== undefined) data.badge = badgeCount;
+              if (badgeCount !== undefined) data.badge = String(badgeCount);
               try {
                 Promise.resolve(notificationService.sendNotification(participant.push_token, {
                   title: senderName,

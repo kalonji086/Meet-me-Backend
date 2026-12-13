@@ -1,5 +1,6 @@
 const { query } = require('../config/db');
 const logger = require('../utils/logger');
+const notificationService = require('./notification.service');
 
 const OFFER_DELIVERY_TIMEOUT_MS = 5000;
 const OFFER_RETRY_INTERVAL_MS = 250;
@@ -20,9 +21,11 @@ class CallSignalingService {
     try {
       const result = await query(
         `SELECT c.id, c.caller_id, c.callee_id, c.call_type, c.channel_name, c.status,
-                p.full_name AS caller_name, p.avatar_url AS caller_avatar
+                caller.full_name AS caller_name, caller.avatar_url AS caller_avatar,
+                callee.push_token AS callee_push_token
          FROM public.calls c
-         JOIN public.profiles p ON p.id = c.caller_id
+         JOIN public.profiles caller ON caller.id = c.caller_id
+         LEFT JOIN public.profiles callee ON callee.id = c.callee_id
          WHERE c.id = $1 AND c.caller_id = $2 AND c.status = 'offered'`,
         [callId, callerId]
       );
@@ -40,13 +43,28 @@ class CallSignalingService {
         fromUserName: call.caller_name || 'Utilisateur',
         fromUserAvatar: call.caller_avatar,
       };
+      const pushPromise = call.callee_push_token
+        ? notificationService.sendNotification(call.callee_push_token, {
+          title: ringPayload.fromUserName,
+          body: call.call_type === 'video' ? 'Appel vidéo entrant' : 'Appel audio entrant',
+          data: { type: 'incoming_call', ...ringPayload },
+          channelId: 'calls',
+          ttl: 30,
+        }).catch((error) => {
+          logger.error(`Impossible d’envoyer la notification d’appel ${call.id}:`, error);
+        })
+        : Promise.resolve();
+
       if (!await this.deliverOffer(socketService, call.callee_id, ringPayload)) {
-        await this.markMissed(socketService, call.id, 'call:callee_unavailable');
-        return;
+        if (!call.callee_push_token) {
+          await this.markMissed(socketService, call.id, 'call:callee_unavailable');
+          return;
+        }
       }
 
       socket.emit('call:calling', { callId: call.id });
       this.startTimeout(socketService, call.id);
+      await pushPromise;
     } catch (error) {
       logger.error('Erreur de signalisation d’appel:', error);
       socket.emit('call:error', { callId, error: 'Impossible de lancer l’appel.' });
@@ -54,6 +72,8 @@ class CallSignalingService {
   }
 
   async deliverOffer(socketService, calleeId, ringPayload) {
+    if (!socketService.isUserOnline(calleeId)) return false;
+
     const deadline = Date.now() + OFFER_DELIVERY_TIMEOUT_MS;
     while (Date.now() <= deadline) {
       if (socketService.isUserOnline(calleeId) &&

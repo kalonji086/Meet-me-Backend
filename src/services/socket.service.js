@@ -125,6 +125,9 @@ class SocketService {
       socket.on('call:hangup', (data) => {
         void callSignalingService.handleHangup(this, socket, data);
       });
+      socket.on('call:media_state', (data) => {
+        void callSignalingService.handleMediaState(this, socket, data);
+      });
 
       // Réagir à un message
       socket.on('react_to_message', async (data) => {

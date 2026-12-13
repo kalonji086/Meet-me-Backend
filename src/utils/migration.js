@@ -20,6 +20,58 @@ const ensureCallsSchema = async () => {
   logger.info('✅ Migration de la table calls terminée');
 };
 
+const ensureCallParticipantsSchema = async () => {
+  const result = await pool.query("SELECT to_regclass('public.calls') AS calls_table");
+  if (!result.rows[0]?.calls_table) return;
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.call_participants (
+      call_id UUID NOT NULL REFERENCES public.calls(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+      agora_uid BIGINT,
+      status TEXT NOT NULL CHECK (status IN ('invited', 'joined', 'declined', 'left', 'missed')),
+      invited_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+      invited_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      joined_at TIMESTAMP WITH TIME ZONE,
+      left_at TIMESTAMP WITH TIME ZONE,
+      camera_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      screen_sharing BOOLEAN NOT NULL DEFAULT FALSE,
+      PRIMARY KEY (call_id, user_id)
+    )
+  `);
+  await pool.query(`
+    INSERT INTO public.call_participants
+      (call_id, user_id, status, invited_by, invited_at, joined_at, camera_enabled)
+    SELECT c.id, c.caller_id, 'joined', c.caller_id, c.created_at, c.started_at, c.call_type = 'video'
+    FROM public.calls c
+    WHERE c.status IN ('offered', 'connected')
+      AND c.caller_id IS NOT NULL
+    ON CONFLICT (call_id, user_id) DO NOTHING
+  `);
+  await pool.query(`
+    INSERT INTO public.call_participants
+      (call_id, user_id, status, invited_by, invited_at, joined_at, camera_enabled)
+    SELECT c.id, c.callee_id,
+           CASE WHEN c.status = 'connected' THEN 'joined' ELSE 'invited' END,
+           c.caller_id, c.created_at, c.started_at, c.call_type = 'video'
+    FROM public.calls c
+    WHERE c.status IN ('offered', 'connected')
+      AND c.callee_id IS NOT NULL
+    ON CONFLICT (call_id, user_id) DO NOTHING
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS call_participants_active_user_idx
+    ON public.call_participants (user_id, call_id)
+    WHERE status IN ('invited', 'joined')
+  `);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS call_participants_uid_idx
+    ON public.call_participants (call_id, agora_uid)
+    WHERE agora_uid IS NOT NULL
+  `);
+  logger.info('✅ Migration des participants d’appel terminée');
+};
+
 /**
  * Exécute les migrations de la base de données
  */
@@ -42,6 +94,8 @@ const runMigrations = async () => {
 
     const sql = fs.readFileSync(sqlPath, 'utf8');
     await pool.query(sql);
+    await ensureCallsSchema();
+    await ensureCallParticipantsSchema();
 
     // Migration Collaboration
     const collabSqlPath = path.join(__dirname, '..', '..', 'scripts', 'migration_collaboration.sql');
@@ -132,4 +186,4 @@ const runMigrations = async () => {
   }
 };
 
-module.exports = { ensureCallsSchema, runMigrations };
+module.exports = { ensureCallsSchema, ensureCallParticipantsSchema, runMigrations };

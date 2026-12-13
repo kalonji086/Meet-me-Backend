@@ -151,23 +151,26 @@ describe('call signaling', () => {
     };
     query
       .mockResolvedValueOnce({ rows: [call] })
-      .mockResolvedValueOnce({ rows: [call] });
+      .mockResolvedValueOnce({ rows: [call] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ userId: callerId }, { userId: calleeId }] });
     const socket = { id: 'caller-socket', emit: jest.fn() };
     const socketService = {
       connectedUsers: new Map([[socket.id, callerId]]),
       isUserOnline: jest.fn(() => false),
       emitToUser: jest.fn(() => true),
+      sendToUser: jest.fn(),
     };
 
     const offer = callSignalingService.handleOffer(socketService, socket, { callId });
     await jest.advanceTimersByTimeAsync(5000);
     await offer;
 
-    expect(query).toHaveBeenLastCalledWith(
+    expect(query).toHaveBeenCalledWith(
       expect.stringContaining("SET status = 'missed'"),
       [callId]
     );
-    expect(socketService.emitToUser).toHaveBeenCalledWith(
+    expect(socketService.sendToUser).toHaveBeenCalledWith(
       callerId,
       'call:callee_unavailable',
       { callId }

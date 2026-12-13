@@ -880,11 +880,13 @@ class SocketService {
           if (userSockets.size === 0) {
             this.userSockets.delete(userIdStr);
 
+            const callCleanup = callSignalingService.handleUserDisconnected(this, userId);
+            this.notifyUserStatusChange(userId, 'offline');
             await query(
               "UPDATE public.profiles SET status = 'offline', last_seen = NOW(), status_updated_at = NOW() WHERE id = $1",
               [userId]
             );
-            this.notifyUserStatusChange(userId, 'offline');
+            await callCleanup;
             this.broadcast('admin_user_logout', { userId, time: new Date() });
           }
         }
@@ -902,17 +904,20 @@ class SocketService {
    */
   async notifyUserStatusChange(userId, status) {
     try {
-      // Vérifier les paramètres de confidentialité de l'utilisateur
       const result = await query(
         'SELECT privacy_settings FROM public.profiles WHERE id = $1',
         [userId]
       );
-
       const settings = result.rows[0]?.privacy_settings || {};
 
       // Si last_seen est sur "nobody", on ne diffuse pas le changement de statut
       // (Optionnel: on pourrait affiner pour "contacts" uniquement)
       if (settings.last_seen === 'nobody') {
+        return;
+      }
+
+      if ((status === 'offline' && this.isUserOnline(userId)) ||
+          (status === 'online' && !this.isUserOnline(userId))) {
         return;
       }
 

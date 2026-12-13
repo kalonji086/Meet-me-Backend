@@ -35,6 +35,7 @@ const getChats = asyncHandler(async (req, res) => {
               'full_name', p.full_name,
               'avatar_url', p.avatar_url,
               'status', p.status,
+              'presence_visible', COALESCE(p.privacy_settings->>'last_seen', 'everyone') <> 'nobody',
               'last_seen', CASE
                 WHEN p.privacy_settings->>'last_seen' = 'nobody' THEN NULL
                 ELSE p.last_seen
@@ -68,9 +69,25 @@ const getChats = asyncHandler(async (req, res) => {
     [userId, limit, offset, req.query.archived === 'true']
   );
 
+  const chats = result.rows.map((chat) => {
+    if (!chat.other_user) return chat;
+    const otherUser = { ...chat.other_user };
+    const presenceVisible = otherUser.presence_visible;
+    delete otherUser.presence_visible;
+    const isOnline = Boolean(presenceVisible && socketService.isUserOnline(otherUser.id));
+    return {
+      ...chat,
+      other_user: {
+        ...otherUser,
+        is_online: isOnline,
+        status: isOnline ? (otherUser.status === 'offline' ? 'online' : otherUser.status) : 'offline',
+      },
+    };
+  });
+
   res.json({
     success: true,
-    data: result.rows,
+    data: chats,
   });
 });
 
@@ -670,6 +687,7 @@ const getChatDetails = asyncHandler(async (req, res) => {
   // Récupérer les participants
   const participantsResult = await query(
     `SELECT p.id, p.full_name, p.avatar_url, p.status,
+            COALESCE(p.privacy_settings->>'last_seen', 'everyone') <> 'nobody' AS presence_visible,
             CASE
               WHEN p.privacy_settings->>'last_seen' = 'nobody' THEN NULL
               ELSE p.last_seen
@@ -682,11 +700,22 @@ const getChatDetails = asyncHandler(async (req, res) => {
     [chatId]
   );
 
+  const participants = participantsResult.rows.map((participant) => {
+    const profile = { ...participant };
+    const isOnline = Boolean(profile.presence_visible && socketService.isUserOnline(profile.id));
+    delete profile.presence_visible;
+    return {
+      ...profile,
+      is_online: isOnline,
+      status: isOnline ? (profile.status === 'offline' ? 'online' : profile.status) : 'offline',
+    };
+  });
+
   res.json({
     success: true,
     data: {
       ...chatResult.rows[0],
-      participants: participantsResult.rows
+      participants
     }
   });
 });

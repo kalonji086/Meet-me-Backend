@@ -192,4 +192,43 @@ describe('call signaling', () => {
     expect(socketService.emitToUser).not.toHaveBeenCalled();
     expect(socket.emit).toHaveBeenCalledWith('call:error', { callId, error: 'Appel introuvable ou expiré.' });
   });
+
+  it('ends a connected call when its last active participant disconnects', async () => {
+    const endedCall = {
+      id: callId,
+      caller_id: callerId,
+      callee_id: calleeId,
+      status: 'hung_up',
+      created_at: new Date('2025-01-01T10:00:00.000Z'),
+    };
+    const socketService = {
+      sendToUser: jest.fn(),
+      emitToUser: jest.fn(),
+    };
+    query
+      .mockResolvedValueOnce({ rows: [{ id: callId, caller_id: callerId, callee_id: calleeId }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ userId: calleeId }] })
+      .mockResolvedValueOnce({ rows: [endedCall] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ userId: callerId }, { userId: calleeId }] });
+
+    await callSignalingService.handleUserDisconnected(socketService, callerId);
+
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("cp.status = 'joined'"),
+      [callerId]
+    );
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("SET status = 'hung_up'"),
+      [callId]
+    );
+    expect(socketService.sendToUser).toHaveBeenCalledWith(
+      calleeId,
+      'call:hangup',
+      { callId, by: callerId }
+    );
+    expect(socketService.emitToUser).toHaveBeenCalledWith(callerId, 'call:history_update', endedCall);
+    expect(socketService.emitToUser).toHaveBeenCalledWith(calleeId, 'call:history_update', endedCall);
+  });
 });

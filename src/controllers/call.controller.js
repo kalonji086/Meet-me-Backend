@@ -361,6 +361,11 @@ const inviteParticipant = asyncHandler(async (req, res) => {
 });
 
 const getCallHistory = asyncHandler(async (req, res) => {
+  const peerId = req.query.peerId ? String(req.query.peerId) : null;
+  if (peerId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(peerId)) {
+    return res.status(400).json({ success: false, error: 'Identifiant de correspondant invalide.' });
+  }
+
   const result = await query(
     `SELECT c.*,
             caller.full_name AS caller_name, caller.avatar_url AS caller_avatar,
@@ -368,14 +373,22 @@ const getCallHistory = asyncHandler(async (req, res) => {
      FROM public.calls c
      LEFT JOIN public.profiles caller ON caller.id = c.caller_id
      LEFT JOIN public.profiles callee ON callee.id = c.callee_id
-     WHERE c.caller_id = $1 OR c.callee_id = $1
-        OR EXISTS (
-          SELECT 1 FROM public.call_participants cp
-          WHERE cp.call_id = c.id AND cp.user_id = $1
-        )
+     WHERE (
+       ($2::uuid IS NULL AND (
+         c.caller_id = $1 OR c.callee_id = $1
+         OR EXISTS (
+           SELECT 1 FROM public.call_participants cp
+           WHERE cp.call_id = c.id AND cp.user_id = $1
+         )
+       ))
+       OR ($2::uuid IS NOT NULL AND (
+         (c.caller_id = $1 AND c.callee_id = $2)
+         OR (c.caller_id = $2 AND c.callee_id = $1)
+       ))
+     )
      ORDER BY c.created_at DESC
-     LIMIT 100`,
-    [req.userId]
+     LIMIT CASE WHEN $2::uuid IS NULL THEN 100 ELSE NULL END`,
+    [req.userId, peerId]
   );
   res.json({ success: true, data: result.rows });
 });

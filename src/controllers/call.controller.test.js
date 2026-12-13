@@ -160,4 +160,34 @@ describe('call controller', () => {
       expect.objectContaining({ callId })
     );
   });
+
+  it('returns the complete call history for a valid private conversation peer', async () => {
+    const missedCall = { id: callId, caller_id: callerId, callee_id: calleeId, status: 'missed' };
+    query.mockResolvedValueOnce({ rows: [missedCall] });
+    const res = createResponse();
+
+    await controller.getCallHistory({
+      userId: callerId,
+      query: { peerId: calleeId },
+    }, res);
+
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('(c.caller_id = $1 AND c.callee_id = $2)'),
+      [callerId, calleeId]
+    );
+    expect(res.json).toHaveBeenCalledWith({ success: true, data: [missedCall] });
+  });
+
+  it('rejects malformed peer ids when filtering call history', async () => {
+    const res = createResponse();
+
+    await controller.getCallHistory({
+      userId: callerId,
+      query: { peerId: 'not-a-uuid' },
+    }, res);
+
+    expect(query).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
+  });
 });

@@ -334,6 +334,72 @@ class CallSignalingService {
     }
   }
 
+  async handleUserDisconnected(socketService, userId) {
+    try {
+      const activeCalls = await query(
+        `SELECT c.id, c.caller_id, c.callee_id
+         FROM public.calls c
+         JOIN public.call_participants cp ON cp.call_id = c.id
+         WHERE cp.user_id = $1
+           AND cp.status = 'joined'
+           AND c.status = 'connected'`,
+        [userId]
+      );
+
+      for (const call of activeCalls.rows) {
+        await query(
+          `UPDATE public.call_participants
+           SET status = 'left', left_at = NOW(), screen_sharing = FALSE
+           WHERE call_id = $1 AND user_id = $2 AND status = 'joined'`,
+          [call.id, userId]
+        );
+        const remainingResult = await query(
+          `SELECT user_id AS "userId"
+           FROM public.call_participants
+           WHERE call_id = $1 AND status = 'joined'`,
+          [call.id]
+        );
+        if (remainingResult.rows.length > 1) {
+          await this.broadcastParticipants(socketService, call.id);
+          continue;
+        }
+
+        const endedResult = await query(
+          `UPDATE public.calls
+           SET status = 'hung_up',
+               ended_at = NOW(),
+               duration_seconds = GREATEST(
+                 0,
+                 FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(started_at, NOW()))))::INTEGER
+               )
+           WHERE id = $1 AND status = 'connected'
+           RETURNING id, caller_id, callee_id, call_type, channel_name, status,
+                     duration_seconds, ended_at, created_at`,
+          [call.id]
+        );
+        const endedCall = endedResult.rows[0];
+        if (!endedCall) continue;
+
+        await query(
+          `UPDATE public.call_participants
+           SET status = 'left', left_at = COALESCE(left_at, NOW()), screen_sharing = FALSE
+           WHERE call_id = $1 AND status IN ('invited', 'joined')`,
+          [call.id]
+        );
+        const participants = await query(
+          'SELECT user_id AS "userId" FROM public.call_participants WHERE call_id = $1',
+          [call.id]
+        );
+        participants.rows.forEach((participant) => {
+          socketService.sendToUser(participant.userId, 'call:hangup', { callId: call.id, by: userId });
+        });
+        this.emitHistory(socketService, endedCall);
+      }
+    } catch (error) {
+      logger.error('Erreur de nettoyage d’appel après déconnexion:', error);
+    }
+  }
+
   async handleMediaState(socketService, socket, data = {}) {
     const userId = socketService.connectedUsers.get(socket.id);
     const callId = String(data.callId || '');
@@ -406,7 +472,7 @@ class CallSignalingService {
       `UPDATE public.calls
        SET status = 'missed', ended_at = NOW()
        WHERE id = $1 AND status = 'offered'
-       RETURNING id, caller_id, callee_id, call_type, channel_name, status, ended_at`,
+       RETURNING id, caller_id, callee_id, call_type, channel_name, status, ended_at, created_at`,
       [callId]
     );
     const call = result.rows[0];

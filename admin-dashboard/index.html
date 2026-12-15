@@ -1525,8 +1525,8 @@
 
                 <div id="section-market-requests" class="hidden animate-fade-in">
                     <div class="bg-white rounded-[2rem] lg:rounded-[2.5rem] shadow-xl border border-gray-100 overflow-x-auto custom-scrollbar">
-                        <table class="w-full text-left min-w-[600px]">
-                            <thead class="bg-gray-50 border-b border-gray-100"><tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-8 py-5">Business</th><th class="px-8 py-5">Propriétaire</th><th class="px-8 py-5">Catégorie</th><th class="px-8 py-5 text-right">Action</th></tr></thead>
+                        <table class="w-full text-left min-w-[1080px]">
+                            <thead class="bg-gray-50 border-b border-gray-100"><tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-6 py-5">Business</th><th class="px-6 py-5">Propriétaire</th><th class="px-6 py-5">Catégorie</th><th class="px-6 py-5">Statut</th><th class="px-6 py-5 text-right">Actions</th></tr></thead>
                             <tbody id="market-requests-table-body"></tbody>
                         </table>
                     </div>
@@ -3582,7 +3582,7 @@
                 description: 'Examinez les entreprises et accompagnez leur inscription sur le Market.',
                 icon: 'store',
                 refresh: 'loadMarket',
-                filters: [['pending', 'En attente'], ['approved', 'Approuvées'], ['rejected', 'Refusées']],
+                filters: [['pending', 'En attente'], ['approved', 'Approuvées'], ['rejected', 'Refusées'], ['blocked', 'Bloquées']],
             },
             'school-requests': {
                 title: 'Établissements scolaires',
@@ -6187,14 +6187,54 @@
         async function loadMarket() {
             try {
                 const res = await axios.get(`${API_URL}/admin/market-requests`, { headers: { Authorization: `Bearer ${token}` } });
-                document.getElementById('market-requests-table-body').innerHTML = res.data.data.map(m => `
+                const statusLabels = {
+                    pending: 'En attente',
+                    approved: 'Approuvé',
+                    rejected: 'Refusé',
+                    blocked: 'Bloqué',
+                };
+                document.getElementById('market-requests-table-body').innerHTML = res.data.data.map(m => {
+                    const status = normalizeAdminModuleStatus(m.status);
+                    const statusLabel = statusLabels[status] || status;
+                    const categoryArg = encodeURIComponent(m.category || '').replace(/'/g, '%27');
+                    const businessNameArg = encodeURIComponent(m.business_name || '').replace(/'/g, '%27');
+                    const actions = [
+                        `<button onclick="examineMarket('${m.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-purple-50 px-3 py-2 text-[10px] font-bold text-purple-700 hover:bg-purple-600 hover:text-white" title="Examiner les détails"><i data-lucide="eye" class="h-3.5 w-3.5"></i><span>Examiner</span></button>`,
+                    ];
+
+                    if (status === 'pending') {
+                        actions.push(
+                            `<button onclick="showMarketRejectionModal('${m.id}', decodeURIComponent('${businessNameArg}'))" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Refuser la demande"><i data-lucide="x" class="h-3.5 w-3.5"></i><span>Refuser</span></button>`,
+                            `<button onclick="handleMarketAction('${m.id}', 'approved')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-green-50 px-3 py-2 text-[10px] font-bold text-green-700 hover:bg-green-600 hover:text-white" title="Approuver la demande"><i data-lucide="check" class="h-3.5 w-3.5"></i><span>Approuver</span></button>`
+                        );
+                    } else if (status === 'approved') {
+                        actions.push(
+                            `<button onclick="manageMarketGroup('${m.id}', decodeURIComponent('${categoryArg}'))" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-50 px-3 py-2 text-[10px] font-bold text-blue-700 hover:bg-blue-600 hover:text-white" title="Gérer le groupe"><i data-lucide="users" class="h-3.5 w-3.5"></i><span>Groupe</span></button>`,
+                            `<button onclick="toggleMarketBlock('${m.id}', true)" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-orange-50 px-3 py-2 text-[10px] font-bold text-orange-700 hover:bg-orange-500 hover:text-white" title="Suspendre cette boutique"><i data-lucide="ban" class="h-3.5 w-3.5"></i><span>Bloquer</span></button>`,
+                            `<button onclick="deleteMarketBusiness('${m.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Supprimer cette boutique"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i><span>Supprimer</span></button>`
+                        );
+                    } else if (status === 'blocked') {
+                        actions.push(
+                            `<button onclick="toggleMarketBlock('${m.id}', false)" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-green-50 px-3 py-2 text-[10px] font-bold text-green-700 hover:bg-green-600 hover:text-white" title="Réactiver cette boutique"><i data-lucide="circle-check" class="h-3.5 w-3.5"></i><span>Débloquer</span></button>`,
+                            `<button onclick="deleteMarketBusiness('${m.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Supprimer cette boutique"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i><span>Supprimer</span></button>`
+                        );
+                    } else if (status === 'rejected') {
+                        actions.push(
+                            `<button onclick="deleteMarketBusiness('${m.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Supprimer cette demande"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i><span>Supprimer</span></button>`
+                        );
+                    }
+
+                    return `
                     <tr data-admin-record="true" data-admin-status="${normalizeAdminModuleStatus(m.status || 'pending')}" class="border-b border-gray-50 hover:bg-gray-50 transition-all">
-                        <td class="px-8 py-5 flex items-center"><img src="${getFullUrl(m.logo_url)}" class="w-11 h-11 rounded-2xl mr-4 shadow-md"><p class="font-bold text-sm text-gray-800">${m.business_name}</p></td>
-                        <td class="px-8 py-5 text-sm text-gray-600">${m.owner_name}</td>
-                        <td class="px-8 py-5"><span class="px-3 py-1 bg-purple-50 text-purple-600 rounded-lg text-[10px] font-black uppercase">${m.category}</span></td>
-                        <td class="px-8 py-5 text-right"><button onclick="examineMarket('${m.id}')" class="px-5 py-2.5 bg-purple-600 text-white rounded-xl text-[10px] font-black uppercase shadow-lg hover:bg-purple-700">Examiner</button></td>
+                        <td class="px-6 py-4"><div class="flex items-center"><img src="${getFullUrl(m.logo_url)}" class="w-11 h-11 rounded-2xl mr-3 shadow-md"><p class="font-bold text-sm text-gray-800">${m.business_name || 'Entreprise sans nom'}</p></div></td>
+                        <td class="px-6 py-4 text-sm text-gray-600">${m.owner_name || '—'}</td>
+                        <td class="px-6 py-4"><span class="px-3 py-1 bg-purple-50 text-purple-600 rounded-lg text-[10px] font-black uppercase">${m.category || 'Non précisée'}</span></td>
+                        <td class="px-6 py-4"><span class="admin-module-status ${status}">${statusLabel}</span></td>
+                        <td class="px-6 py-4"><div class="admin-module-actions">${actions.join('')}</div></td>
                     </tr>
-                `).join(''); lucide.createIcons();
+                `;
+                }).join('') || `<tr><td colspan="5" class="px-6 py-10 text-center text-sm font-semibold text-gray-400">Aucune demande Market pour le moment.</td></tr>`;
+                lucide.createIcons();
                 filterAdminModuleRows('market-requests');
             } catch (e) {
                 toast("Erreur lors du chargement des demandes.", "error");

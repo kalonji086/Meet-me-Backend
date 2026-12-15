@@ -1552,8 +1552,8 @@
 
                 <div id="section-employer-requests" class="hidden animate-fade-in">
                     <div class="bg-white rounded-[2rem] lg:rounded-[2.5rem] shadow-xl border border-gray-100 overflow-x-auto custom-scrollbar">
-                        <table class="w-full text-left min-w-[600px]">
-                            <thead class="bg-gray-50 border-b border-gray-100"><tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-8 py-5">Entreprise</th><th class="px-8 py-5">Promoteur</th><th class="px-8 py-5">Secteur</th><th class="px-8 py-5 text-right">Action</th></tr></thead>
+                        <table class="w-full text-left min-w-[1000px]">
+                            <thead class="bg-gray-50 border-b border-gray-100"><tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-6 py-5">Entreprise</th><th class="px-6 py-5">Promoteur</th><th class="px-6 py-5">Secteur</th><th class="px-6 py-5">Statut</th><th class="px-6 py-5 text-right">Actions</th></tr></thead>
                             <tbody id="employer-requests-table-body"></tbody>
                         </table>
                     </div>
@@ -6327,26 +6327,45 @@
             }
         }
 
+        function employerStatusLabel(status) {
+            const labels = {
+                pending: 'En attente',
+                approved: 'Approuvé',
+                rejected: 'Refusé',
+            };
+            const normalizedStatus = normalizeAdminModuleStatus(status);
+            return labels[normalizedStatus] || normalizedStatus;
+        }
+
         async function loadEmployerRequests() {
             try {
                 const res = await axios.get(`${API_URL}/admin/employer-requests`, { headers: { Authorization: `Bearer ${token}` } });
-                document.getElementById('employer-requests-table-body').innerHTML = res.data.data.map(r => `
-                    <tr data-admin-record="true" data-admin-status="${normalizeAdminModuleStatus(r.status)}" class="border-b border-gray-50 hover:bg-gray-50 transition-all">
-                        <td class="px-8 py-5 flex items-center"><p class="font-bold text-sm text-gray-800">${r.company_name}</p></td>
-                        <td class="px-8 py-5 text-sm text-gray-600">${r.user_name}</td>
-                        <td class="px-8 py-5">
-                            <span class="admin-module-status ${normalizeAdminModuleStatus(r.status)}">
-                                ${r.status === 'approved' ? 'Approuvé' : (r.status === 'rejected' ? 'Refusé' : (r.industry || 'En attente'))}
-                            </span>
-                            ${r.status === 'approved' ? `<p class="text-[8px] text-gray-400 mt-1">${new Date(r.updated_at).toLocaleDateString()}</p>` : ''}
+                document.getElementById('employer-requests-table-body').innerHTML = res.data.data.map(r => {
+                    const status = normalizeAdminModuleStatus(r.status);
+                    const actions = [
+                        `<button onclick="examineEmployerRequest('${r.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-50 px-3 py-2 text-[10px] font-bold text-blue-700 hover:bg-blue-600 hover:text-white" title="Examiner les détails"><i data-lucide="eye" class="h-3.5 w-3.5"></i><span>${status === 'pending' ? 'Examiner' : 'Voir'}</span></button>`,
+                    ];
+                    if (status === 'pending') {
+                        actions.push(
+                            `<button onclick="handleEmployerAction('${r.id}', 'rejected', this)" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Refuser la demande"><i data-lucide="x" class="h-3.5 w-3.5"></i><span>Refuser</span></button>`,
+                            `<button onclick="handleEmployerAction('${r.id}', 'approved', this)" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-green-50 px-3 py-2 text-[10px] font-bold text-green-700 hover:bg-green-600 hover:text-white" title="Approuver la demande"><i data-lucide="check" class="h-3.5 w-3.5"></i><span>Approuver</span></button>`
+                        );
+                    }
+
+                    return `
+                    <tr data-admin-record="true" data-admin-status="${status}" class="border-b border-gray-50 hover:bg-gray-50 transition-all">
+                        <td class="px-6 py-4"><div class="flex items-center"><p class="font-bold text-sm text-gray-800">${r.company_name || 'Entreprise sans nom'}</p></div></td>
+                        <td class="px-6 py-4 text-sm text-gray-600">${r.user_name || '—'}</td>
+                        <td class="px-6 py-4 text-sm text-gray-600">${r.industry || 'Non précisé'}</td>
+                        <td class="px-6 py-4">
+                            <span class="admin-module-status ${status}">${employerStatusLabel(status)}</span>
+                            ${status === 'approved' && r.updated_at ? `<p class="text-[9px] text-gray-400 mt-1">${new Date(r.updated_at).toLocaleDateString()}</p>` : ''}
                         </td>
-                        <td class="px-8 py-5 text-right">
-                            <button onclick="examineEmployerRequest('${r.id}')" class="rounded-xl px-4 py-2.5 text-xs font-bold ${r.status === 'approved' ? 'bg-gray-100 text-gray-600' : 'bg-blue-600 text-white shadow-sm hover:bg-blue-700'}">
-                                ${r.status === 'approved' ? 'Voir' : 'Examiner'}
-                            </button>
-                        </td>
+                        <td class="px-6 py-4"><div class="admin-module-actions">${actions.join('')}</div></td>
                     </tr>
-                `).join(''); lucide.createIcons();
+                `;
+                }).join('') || `<tr><td colspan="5" class="px-6 py-10 text-center text-sm font-semibold text-gray-400">Aucune demande employeur pour le moment.</td></tr>`;
+                lucide.createIcons();
                 filterAdminModuleRows('employer-requests');
             } catch (e) {
                 toast("Erreur lors du chargement des demandes d'emploi.", "error");
@@ -6395,7 +6414,7 @@
                     ${r.status === 'pending' ? `
                         <button onclick="handleEmployerAction('${r.id}', 'rejected', this)" class="flex-1 bg-red-50 text-red-600 py-4 rounded-2xl font-black text-[10px] uppercase">Rejeter</button>
                         <button onclick="handleEmployerAction('${r.id}', 'approved', this)" class="flex-[2] bg-blue-500 text-white py-4 rounded-2xl font-black shadow-lg shadow-blue-100 text-[10px] uppercase">Approuver</button>
-                    ` : `<p class="flex-1 text-center font-bold uppercase text-[10px] ${r.status === 'approved' ? 'text-green-500' : 'text-red-500'}">${r.status}</p>`}
+                    ` : `<p class="flex-1 text-center font-bold uppercase text-[10px] ${normalizeAdminModuleStatus(r.status) === 'approved' ? 'text-green-500' : 'text-red-500'}">${employerStatusLabel(r.status)}</p>`}
                 `;
 
                 modal.classList.remove('hidden');

@@ -1534,8 +1534,8 @@
 
                 <div id="section-school-requests" class="hidden animate-fade-in">
                     <div class="bg-white rounded-[2rem] lg:rounded-[2.5rem] shadow-xl border border-gray-100 overflow-x-auto custom-scrollbar">
-                        <table class="w-full text-left min-w-[600px]">
-                            <thead class="bg-gray-50 border-b border-gray-100"><tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-8 py-5">École</th><th class="px-8 py-5">Email</th><th class="px-8 py-5">Type</th><th class="px-8 py-5">Statut</th><th class="px-8 py-5 text-right">Action</th></tr></thead>
+                        <table class="w-full text-left min-w-[1120px]">
+                            <thead class="bg-gray-50 border-b border-gray-100"><tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-6 py-5">École</th><th class="px-6 py-5">Promoteur</th><th class="px-6 py-5">Email</th><th class="px-6 py-5">Type</th><th class="px-6 py-5">Statut</th><th class="px-6 py-5 text-right">Actions</th></tr></thead>
                             <tbody id="school-requests-table-body"></tbody>
                         </table>
                     </div>
@@ -6244,29 +6244,127 @@
         async function loadSchools() {
             try {
                 const res = await axios.get(`${API_URL}/admin/school-requests`, { headers: { Authorization: `Bearer ${token}` } });
-                document.getElementById('school-requests-table-body').innerHTML = res.data.data.map(s => `
-                    <tr data-admin-record="true" data-admin-status="${normalizeAdminModuleStatus(s.status)}" class="border-b border-gray-50 hover:bg-gray-50 transition-all">
-                        <td class="px-8 py-5"><p class="font-bold text-sm text-gray-800">${s.school_name}</p></td>
-                        <td class="px-8 py-5 text-sm text-gray-600">${s.school_email}</td>
-                        <td class="px-8 py-5 text-sm text-gray-600">${s.school_type}</td>
-                        <td class="px-8 py-5">
-                            <span class="admin-module-status ${normalizeAdminModuleStatus(s.status)}">
-                                ${s.status}
-                            </span>
-                        </td>
-                        <td class="px-8 py-5">
-                            <div class="admin-module-actions">
-                                <button onclick="changeSchoolStatus('${s.id}', 'approuve')" class="px-3 py-2 bg-green-600 text-white rounded-lg text-[10px] font-bold uppercase shadow-sm">Approuver</button>
-                                <button onclick="changeSchoolStatus('${s.id}', 'rejete')" class="px-3 py-2 bg-amber-50 text-amber-700 rounded-lg text-[10px] font-bold uppercase">Rejeter</button>
-                                <button onclick="changeSchoolStatus('${s.id}', 'bloque')" class="px-3 py-2 bg-red-50 text-red-600 rounded-lg text-[10px] font-bold uppercase">Bloquer</button>
-                                <button onclick="deleteSchool('${s.id}')" class="px-3 py-2 bg-white border border-gray-200 text-gray-500 rounded-lg text-[10px] font-bold uppercase">Supprimer</button>
-                            </div>
-                        </td>
+                const statusLabels = {
+                    pending: 'En attente',
+                    approved: 'Approuvé',
+                    rejected: 'Refusé',
+                    blocked: 'Bloqué',
+                };
+                document.getElementById('school-requests-table-body').innerHTML = res.data.data.map(s => {
+                    const status = normalizeAdminModuleStatus(s.status);
+                    const actions = [
+                        `<button onclick="examineSchoolRequest('${s.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-purple-50 px-3 py-2 text-[10px] font-bold text-purple-700 hover:bg-purple-600 hover:text-white" title="Consulter les détails"><i data-lucide="eye" class="h-3.5 w-3.5"></i><span>Consulter</span></button>`,
+                    ];
+                    if (status === 'pending') {
+                        actions.push(
+                            `<button onclick="changeSchoolStatus('${s.id}', 'rejete')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Refuser la demande"><i data-lucide="x" class="h-3.5 w-3.5"></i><span>Refuser</span></button>`,
+                            `<button onclick="changeSchoolStatus('${s.id}', 'approuve')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-green-50 px-3 py-2 text-[10px] font-bold text-green-700 hover:bg-green-600 hover:text-white" title="Approuver l’établissement"><i data-lucide="check" class="h-3.5 w-3.5"></i><span>Approuver</span></button>`
+                        );
+                    } else if (status === 'approved') {
+                        actions.push(
+                            `<button onclick="changeSchoolStatus('${s.id}', 'bloque')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-orange-50 px-3 py-2 text-[10px] font-bold text-orange-700 hover:bg-orange-500 hover:text-white" title="Bloquer l’établissement"><i data-lucide="ban" class="h-3.5 w-3.5"></i><span>Bloquer</span></button>`
+                        );
+                    } else if (status === 'blocked') {
+                        actions.push(
+                            `<button onclick="changeSchoolStatus('${s.id}', 'approuve')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-green-50 px-3 py-2 text-[10px] font-bold text-green-700 hover:bg-green-600 hover:text-white" title="Réactiver l’établissement"><i data-lucide="circle-check" class="h-3.5 w-3.5"></i><span>Débloquer</span></button>`
+                        );
+                    } else if (status === 'rejected') {
+                        actions.push(
+                            `<button onclick="changeSchoolStatus('${s.id}', 'approuve')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-green-50 px-3 py-2 text-[10px] font-bold text-green-700 hover:bg-green-600 hover:text-white" title="Approuver l’établissement"><i data-lucide="check" class="h-3.5 w-3.5"></i><span>Approuver</span></button>`
+                        );
+                    }
+                    actions.push(
+                        `<button onclick="deleteSchool('${s.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Supprimer la demande"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i><span>Supprimer</span></button>`
+                    );
+
+                    return `
+                    <tr data-admin-record="true" data-admin-status="${status}" class="border-b border-gray-50 hover:bg-gray-50 transition-all">
+                        <td class="px-6 py-4"><p class="font-bold text-sm text-gray-800">${escapeUserCell(s.school_name || 'Établissement sans nom')}</p></td>
+                        <td class="px-6 py-4 text-sm text-gray-600">${escapeUserCell(s.owner_name || '—')}</td>
+                        <td class="px-6 py-4 text-sm text-gray-600">${escapeUserCell(s.school_email || '—')}</td>
+                        <td class="px-6 py-4 text-sm text-gray-600">${escapeUserCell(s.school_type || 'Non précisé')}</td>
+                        <td class="px-6 py-4"><span class="admin-module-status ${status}">${statusLabels[status] || escapeUserCell(status)}</span></td>
+                        <td class="px-6 py-4"><div class="admin-module-actions">${actions.join('')}</div></td>
                     </tr>
-                `).join(''); lucide.createIcons();
+                `;
+                }).join('') || `<tr><td colspan="6" class="px-6 py-10 text-center text-sm font-semibold text-gray-400">Aucune demande d’établissement pour le moment.</td></tr>`;
+                lucide.createIcons();
                 filterAdminModuleRows('school-requests');
             } catch (e) {
                 toast("Erreur lors du chargement des écoles.", "error");
+            }
+        }
+
+        async function examineSchoolRequest(id) {
+            try {
+                const res = await axios.get(`${API_URL}/admin/school-requests`, { headers: { Authorization: `Bearer ${token}` } });
+                const school = res.data.data.find(item => item.id === id);
+                if (!school) {
+                    toast("Établissement introuvable.", "error");
+                    return;
+                }
+
+                const status = normalizeAdminModuleStatus(school.status);
+                const statusLabels = { pending: 'En attente', approved: 'Approuvé', rejected: 'Refusé', blocked: 'Bloqué' };
+                const modal = document.getElementById('impact-modal');
+                const card = document.getElementById('impact-card');
+                const header = document.getElementById('impact-header');
+                const messageEl = document.getElementById('impact-message');
+                const footer = document.getElementById('impact-footer');
+                const titleEl = document.getElementById('impact-title');
+
+                card.classList.remove('draggable-modal', 'minimized-card');
+                modal.classList.remove('no-backdrop');
+                modal.classList.add('items-center', 'justify-center', 'flex');
+                document.getElementById('drag-hint').innerText = "Maintenir pour déplacer";
+                document.getElementById('backdrop-toggle-btn').classList.remove('bg-white/50', 'text-purple-700');
+                card.style.top = '';
+                card.style.left = '';
+                header.className = 'h-40 flex flex-col items-center justify-center bg-purple-600 drag-handle relative';
+                titleEl.innerText = `ÉTABLISSEMENT : ${school.school_name || 'Sans nom'}`;
+                messageEl.innerHTML = `
+                    <div class="space-y-5 text-left">
+                        <div class="p-5 bg-gray-50 rounded-3xl">
+                            <p class="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Informations de l’établissement</p>
+                            <p class="text-xl font-black text-gray-800">${escapeUserCell(school.school_name || 'Sans nom')}</p>
+                            <p class="mt-1 text-sm font-semibold text-purple-600">${escapeUserCell(school.school_type || 'Type non précisé')}</p>
+                            <span class="admin-module-status ${status} mt-3">${statusLabels[status] || escapeUserCell(status)}</span>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div class="p-4 bg-purple-50 rounded-2xl"><p class="text-[9px] font-black text-purple-400 uppercase mb-1">Promoteur</p><p class="font-bold text-sm text-gray-800">${escapeUserCell(school.owner_name || '—')}</p></div>
+                            <div class="p-4 bg-purple-50 rounded-2xl"><p class="text-[9px] font-black text-purple-400 uppercase mb-1">Email</p><p class="font-bold text-sm text-gray-800 break-all">${escapeUserCell(school.school_email || '—')}</p></div>
+                            <div class="p-4 bg-purple-50 rounded-2xl"><p class="text-[9px] font-black text-purple-400 uppercase mb-1">Téléphone</p><p class="font-bold text-sm text-gray-800">${escapeUserCell(school.school_phone || '—')}</p></div>
+                            <div class="p-4 bg-purple-50 rounded-2xl"><p class="text-[9px] font-black text-purple-400 uppercase mb-1">Adresse</p><p class="font-bold text-sm text-gray-800">${escapeUserCell(school.school_address || '—')}</p></div>
+                        </div>
+                        <div class="p-5 bg-gray-50 rounded-3xl">
+                            <p class="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Description</p>
+                            <p class="text-sm font-medium text-gray-600 leading-relaxed whitespace-pre-wrap">${escapeUserCell(school.description || 'Aucune description fournie.')}</p>
+                        </div>
+                        <p class="text-xs text-gray-400">Demande reçue le ${school.created_at ? new Date(school.created_at).toLocaleString() : '—'}</p>
+                    </div>
+                `;
+
+                const modalActions = [`<button onclick="closeImpactModal()" class="flex-1 py-4 bg-gray-100 text-gray-500 font-black rounded-2xl uppercase text-[10px]">Fermer</button>`];
+                if (status === 'pending') {
+                    modalActions.push(
+                        `<button onclick="changeSchoolStatus('${school.id}', 'rejete')" class="flex-1 bg-red-50 text-red-600 py-4 rounded-2xl font-black text-[10px] uppercase">Refuser</button>`,
+                        `<button onclick="changeSchoolStatus('${school.id}', 'approuve')" class="flex-[2] bg-green-500 text-white py-4 rounded-2xl font-black shadow-lg shadow-green-100 text-[10px] uppercase">Approuver</button>`
+                    );
+                } else if (status === 'approved') {
+                    modalActions.push(`<button onclick="changeSchoolStatus('${school.id}', 'bloque')" class="flex-1 bg-orange-50 text-orange-600 py-4 rounded-2xl font-black text-[10px] uppercase">Bloquer</button>`);
+                } else if (status === 'blocked') {
+                    modalActions.push(`<button onclick="changeSchoolStatus('${school.id}', 'approuve')" class="flex-1 bg-green-500 text-white py-4 rounded-2xl font-black text-[10px] uppercase">Débloquer</button>`);
+                } else if (status === 'rejected') {
+                    modalActions.push(`<button onclick="changeSchoolStatus('${school.id}', 'approuve')" class="flex-1 bg-green-500 text-white py-4 rounded-2xl font-black text-[10px] uppercase">Approuver</button>`);
+                }
+                modalActions.push(`<button onclick="deleteSchool('${school.id}')" class="flex-1 bg-red-50 text-red-600 py-4 rounded-2xl font-black text-[10px] uppercase">Supprimer</button>`);
+                footer.innerHTML = modalActions.join('');
+
+                modal.classList.remove('hidden');
+                lucide.createIcons();
+                makeDraggable('impact-modal', 'impact-card', 'impact-header');
+            } catch (e) {
+                toast(e.response?.data?.error || "Erreur lors du chargement de l’établissement.", "error");
             }
         }
 
@@ -6274,6 +6372,7 @@
             try {
                 await axios.put(`${API_URL}/admin/school-requests/${id}`, { status }, { headers: { Authorization: `Bearer ${token}` } });
                 toast("Statut mis à jour avec succès !", "success");
+                closeImpactModal();
                 loadSchools();
             } catch (e) {
                 alert("Erreur lors de la modification.");
@@ -6285,6 +6384,7 @@
             try {
                 await axios.delete(`${API_URL}/admin/school-requests/${id}`, { headers: { Authorization: `Bearer ${token}` } });
                 toast("École supprimée !", "success");
+                closeImpactModal();
                 loadSchools();
             } catch (e) {
                 alert("Erreur lors de la suppression.");

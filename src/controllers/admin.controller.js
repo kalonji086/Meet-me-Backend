@@ -207,6 +207,8 @@ const initializeAdminTables = async () => {
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );
   `);
+  await query('ALTER TABLE public.verification_requests ADD COLUMN IF NOT EXISTS admin_notes TEXT');
+  await query('ALTER TABLE public.verification_requests ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()');
 
   // S'assurer que le seul admin global est bien configuré avec les bons identifiants
   try {
@@ -3535,28 +3537,48 @@ const removeMarketGroupMember = asyncHandler(async (req, res) => {
 
 const handleVerification = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { status, admin_notes } = req.body; // 'approved' or 'rejected'
+  const { status } = req.body;
+  const adminNotes = typeof req.body.admin_notes === 'string' ? req.body.admin_notes.trim() : '';
+
+  if (!['approved', 'rejected'].includes(status)) {
+    return res.status(400).json({ success: false, error: 'Décision de vérification invalide.' });
+  }
+  if (status === 'rejected' && !adminNotes) {
+    return res.status(400).json({ success: false, error: 'Un motif est obligatoire pour désapprouver une demande.' });
+  }
+  if (adminNotes.length > 2000) {
+    return res.status(400).json({ success: false, error: 'Le motif ne peut pas dépasser 2 000 caractères.' });
+  }
 
   const vr = await query('SELECT user_id FROM public.verification_requests WHERE id = $1', [id]);
   if (vr.rows.length === 0) return res.status(404).json({ success: false, error: 'Demande introuvable' });
 
   const userId = vr.rows[0].user_id;
+  const rejectionReason = status === 'rejected' ? adminNotes : null;
 
-  await query('UPDATE public.verification_requests SET status = $1, admin_notes = $2, updated_at = NOW() WHERE id = $3', [status, admin_notes, id]);
+  await query('UPDATE public.verification_requests SET status = $1, admin_notes = $2, updated_at = NOW() WHERE id = $3', [status, rejectionReason, id]);
 
-  if (status === 'approved') {
-    await query('UPDATE public.profiles SET is_verified = TRUE WHERE id = $1', [userId]);
+  const isVerified = status === 'approved';
+  await query('UPDATE public.profiles SET is_verified = $1 WHERE id = $2', [isVerified, userId]);
 
-    // Notification en temps réel pour l'utilisateur (badge)
-    socketService.emitToUser(userId, 'profile_updated', { is_verified: true });
+  const decision = {
+    requestId: id,
+    status,
+    isVerified,
+    adminNotes: rejectionReason,
+  };
+  socketService.emitToUser(userId, 'profile_updated', { userId, is_verified: isVerified });
+  socketService.emitToUser(userId, 'verification_status_changed', decision);
+  socketService.broadcast('admin:user_verification_updated', { ...decision, userId });
+  if (isVerified) {
     socketService.broadcast('admin:user_verified', { userId, isVerified: true });
-  } else {
-    await query('UPDATE public.profiles SET is_verified = FALSE WHERE id = $1', [userId]);
-    socketService.emitToUser(userId, 'profile_updated', { is_verified: false });
   }
 
-  await logAdminAction(req, 'handle_verification', 'verification', id, { status });
-  res.json({ success: true });
+  await logAdminAction(req, 'handle_verification', 'verification', id, { status, adminNotes: rejectionReason });
+  res.json({
+    success: true,
+    message: isVerified ? 'Badge de vérification accordé.' : 'Demande désapprouvée. Le motif a été envoyé à l’utilisateur.',
+  });
 });
 
 /**

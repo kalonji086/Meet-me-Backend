@@ -1594,9 +1594,9 @@
                 <!-- SECTION VERIFICATIONS -->
                 <div id="section-verifications" class="hidden animate-fade-in">
                     <div class="bg-white rounded-[2rem] lg:rounded-[2.5rem] shadow-xl border border-gray-100 overflow-x-auto custom-scrollbar">
-                        <table class="w-full text-left min-w-[600px]">
+                        <table class="w-full text-left min-w-[1080px]">
                             <thead class="bg-gray-50 border-b border-gray-100">
-                                <tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-8 py-5">Utilisateur</th><th class="px-8 py-5">Identité</th><th class="px-8 py-5">Date</th><th class="px-8 py-5 text-right">Action</th></tr>
+                                <tr class="text-[10px] font-black text-gray-400 uppercase tracking-widest"><th class="px-6 py-5">Utilisateur</th><th class="px-6 py-5">Document fourni</th><th class="px-6 py-5">Statut / motif</th><th class="px-6 py-5">Date</th><th class="px-6 py-5 text-right">Actions</th></tr>
                             </thead>
                             <tbody id="verif-table-body"></tbody>
                         </table>
@@ -3348,6 +3348,7 @@
 
             socket.on('admin:user_verification_updated', (data) => {
                 if (!document.getElementById('section-users').classList.contains('hidden')) loadUsers();
+                if (!document.getElementById('section-verifications').classList.contains('hidden')) loadVerifications();
             });
 
             socket.on('admin_user_profile_updated', (data) => {
@@ -7784,25 +7785,39 @@
         async function loadVerifications() {
             try {
                 const res = await axios.get(`${API_URL}/admin/verifications`, { headers: { Authorization: `Bearer ${token}` } });
-                document.getElementById('verif-table-body').innerHTML = res.data.data.map(v => `
-                    <tr data-admin-record="true" data-admin-status="${normalizeAdminModuleStatus(v.status)}" class="border-b border-gray-50 hover:bg-gray-50 transition-all">
-                        <td class="px-8 py-5 flex items-center">
-                            <img src="${getFullUrl(v.avatar_url)}" class="w-10 h-10 rounded-xl mr-3 shadow-sm">
-                            <div><p class="font-bold text-sm text-gray-800">${v.full_name}</p><p class="text-[10px] text-gray-400 font-bold uppercase tracking-tight">${v.email}</p></div>
-                        </td>
-                        <td class="px-8 py-5">
-                            <span class="admin-module-status ${normalizeAdminModuleStatus(v.status)}">${v.status === 'approved' ? 'Vérifié' : (v.status === 'rejected' ? 'Refusé' : (v.id_type || 'À examiner'))}</span>
-                        </td>
-                        <td class="px-8 py-5 text-xs text-gray-400 font-bold">${new Date(v.created_at).toLocaleString()}</td>
-                        <td class="px-8 py-5 text-right">
-                            ${v.status === 'pending' ? `<button onclick="examineVerification('${v.id}')" class="px-4 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold shadow-sm hover:bg-blue-700">Examiner le dossier</button>` : `<span class="text-xs font-semibold text-emerald-700">Dossier traité</span>`}
-                        </td>
+                const statusLabels = { pending: 'En attente', approved: 'Badge accordé', rejected: 'Désapprouvé' };
+                document.getElementById('verif-table-body').innerHTML = res.data.data.map(v => {
+                    const status = normalizeAdminModuleStatus(v.status);
+                    const documentUrl = getFullUrl(v.document_url);
+                    const safeDocumentUrl = /^https?:\/\//i.test(documentUrl || '') ? escapeUserCell(documentUrl) : '';
+                    const reason = String(v.admin_notes || '').trim();
+                    const actions = [
+                        `<button onclick="examineVerification('${v.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-50 px-3 py-2 text-[10px] font-bold text-blue-700 hover:bg-blue-600 hover:text-white" title="Consulter le dossier"><i data-lucide="eye" class="h-3.5 w-3.5"></i><span>Consulter</span></button>`,
+                    ];
+                    if (status === 'pending') {
+                        actions.push(
+                            `<button onclick="rejectVerification('${v.id}')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-50 px-3 py-2 text-[10px] font-bold text-red-600 hover:bg-red-600 hover:text-white" title="Désapprouver avec un motif"><i data-lucide="x" class="h-3.5 w-3.5"></i><span>Désapprouver</span></button>`,
+                            `<button onclick="handleVerificationDecision('${v.id}', 'approved')" class="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-green-50 px-3 py-2 text-[10px] font-bold text-green-700 hover:bg-green-600 hover:text-white" title="Accorder le badge bleu"><i data-lucide="badge-check" class="h-3.5 w-3.5"></i><span>Accorder le badge</span></button>`
+                        );
+                    }
+
+                    return `
+                    <tr data-admin-record="true" data-admin-status="${status}" class="border-b border-gray-50 hover:bg-gray-50 transition-all">
+                        <td class="px-6 py-4"><div class="flex items-center gap-3">
+                            <img src="${escapeUserCell(getFullUrl(v.avatar_url) || 'https://ui-avatars.com/api/?name=Utilisateur')}" class="w-10 h-10 rounded-xl object-cover shadow-sm">
+                            <div><p class="font-bold text-sm text-gray-800">${escapeUserCell(v.full_name || 'Utilisateur')}</p><p class="text-[10px] text-gray-400 font-bold">${escapeUserCell(v.email || '—')}</p></div>
+                        </div></td>
+                        <td class="px-6 py-4">${safeDocumentUrl ? `<a href="${safeDocumentUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 text-xs font-bold text-blue-600 hover:underline"><i data-lucide="file-text" class="h-4 w-4"></i>Ouvrir le document</a>` : '<span class="text-xs text-gray-400">Document indisponible</span>'}</td>
+                        <td class="px-6 py-4"><span class="admin-module-status ${status}">${statusLabels[status] || escapeUserCell(status)}</span>${reason ? `<p class="mt-1 max-w-xs text-xs text-red-600" title="${escapeUserCell(reason)}">${escapeUserCell(reason)}</p>` : ''}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-xs text-gray-400 font-bold">${v.created_at ? new Date(v.created_at).toLocaleString() : '—'}</td>
+                        <td class="px-6 py-4"><div class="admin-module-actions">${actions.join('')}</div></td>
                     </tr>
-                `).join('');
+                `;
+                }).join('') || `<tr><td colspan="5" class="px-6 py-10 text-center text-sm font-semibold text-gray-400">Aucune demande de vérification pour le moment.</td></tr>`;
                 filterAdminModuleRows('verifications');
                 lucide.createIcons();
             } catch (e) {
-                renderAdminTableError('verif-table-body', e, 4, 'loadVerifications()');
+                renderAdminTableError('verif-table-body', e, 5, 'loadVerifications()');
             }
         }
 
@@ -7810,22 +7825,101 @@
             try {
                 const res = await axios.get(`${API_URL}/admin/verifications`, { headers: { Authorization: `Bearer ${token}` } });
                 const v = res.data.data.find(x => x.id === id);
-                let html = `
-                    <div class="space-y-6">
-                        <div class="flex items-center bg-gray-50 p-6 rounded-[2rem] border border-gray-100">
-                            <img src="${getFullUrl(v.avatar_url)}" class="w-16 h-16 rounded-2xl mr-6 shadow-xl">
-                            <div><p class="text-2xl font-black text-gray-800 tracking-tighter">${v.full_name}</p><p class="text-xs text-blue-500 font-bold uppercase tracking-widest">Demande de Badge Vérifié</p></div>
+                if (!v) {
+                    toast("Demande de vérification introuvable.", "error");
+                    return;
+                }
+
+                const status = normalizeAdminModuleStatus(v.status);
+                const statusLabels = { pending: 'En attente', approved: 'Badge accordé', rejected: 'Désapprouvé' };
+                const documentUrl = getFullUrl(v.document_url);
+                const safeDocumentUrl = /^https?:\/\//i.test(documentUrl || '') ? escapeUserCell(documentUrl) : '';
+                const isPdf = /\.pdf(?:[?#]|$)/i.test(documentUrl || '');
+                const modal = document.getElementById('impact-modal');
+                const card = document.getElementById('impact-card');
+                const header = document.getElementById('impact-header');
+                const messageEl = document.getElementById('impact-message');
+                const footer = document.getElementById('impact-footer');
+                const titleEl = document.getElementById('impact-title');
+
+                card.classList.remove('draggable-modal', 'minimized-card');
+                modal.classList.remove('no-backdrop');
+                modal.classList.add('items-center', 'justify-center', 'flex');
+                document.getElementById('drag-hint').innerText = "Maintenir pour déplacer";
+                document.getElementById('backdrop-toggle-btn').classList.remove('bg-white/50', 'text-purple-700');
+                card.style.top = '';
+                card.style.left = '';
+                header.className = 'h-36 flex flex-col items-center justify-center bg-blue-600 drag-handle relative';
+                titleEl.innerText = `VÉRIFICATION : ${v.full_name || 'Utilisateur'}`;
+                messageEl.innerHTML = `
+                    <div class="space-y-5 text-left">
+                        <div class="flex items-center gap-4 rounded-3xl border border-gray-100 bg-gray-50 p-5">
+                            <img src="${escapeUserCell(getFullUrl(v.avatar_url) || 'https://ui-avatars.com/api/?name=Utilisateur')}" class="h-14 w-14 rounded-2xl object-cover shadow">
+                            <div class="min-w-0"><p class="break-words text-lg font-black text-gray-800">${escapeUserCell(v.full_name || 'Utilisateur')}</p><p class="break-all text-xs text-gray-500">${escapeUserCell(v.email || '—')}</p></div>
                         </div>
-                        <div class="p-6 bg-gray-50 rounded-3xl"><p class="text-xs font-black text-gray-400 uppercase tracking-widest mb-2">Documents d'Identité</p><img src="${getFullUrl(v.document_url)}" class="w-full h-48 object-cover rounded-2xl shadow-md border border-gray-100"></div>
-                        <div class="p-6 bg-blue-50 rounded-3xl border border-blue-100"><p class="text-[9px] font-black text-blue-400 uppercase tracking-widest mb-1">Status Actuel</p><p class="font-bold text-sm text-blue-800 uppercase">${v.status}</p></div>
+                        <div class="rounded-3xl border border-gray-100 bg-gray-50 p-5">
+                            <div class="mb-3 flex flex-wrap items-center justify-between gap-2"><p class="text-xs font-black uppercase tracking-widest text-gray-500">Document fourni</p>${safeDocumentUrl ? `<a href="${safeDocumentUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:underline"><i data-lucide="external-link" class="h-4 w-4"></i>Ouvrir / télécharger</a>` : ''}</div>
+                            ${safeDocumentUrl ? (isPdf
+                                ? `<iframe title="Document d’identité fourni" src="${safeDocumentUrl}" class="h-[55vh] min-h-80 w-full rounded-2xl border border-gray-200 bg-white"></iframe>`
+                                : `<a href="${safeDocumentUrl}" target="_blank" rel="noopener noreferrer"><img src="${safeDocumentUrl}" alt="Document d’identité fourni" class="max-h-[55vh] w-full rounded-2xl border border-gray-200 bg-white object-contain"></a>`)
+                                : '<p class="rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Le document fourni est indisponible ou son adresse n’est pas sécurisée.</p>'}
+                        </div>
+                        <div class="rounded-2xl border border-blue-100 bg-blue-50 p-4"><p class="mb-1 text-[9px] font-black uppercase tracking-widest text-blue-500">Statut actuel</p><span class="admin-module-status ${status}">${statusLabels[status] || escapeUserCell(status)}</span></div>
+                        ${v.admin_notes ? `<div class="rounded-2xl border border-red-100 bg-red-50 p-4"><p class="mb-1 text-[9px] font-black uppercase tracking-widest text-red-500">Motif de désapprobation</p><p class="whitespace-pre-wrap text-sm text-red-800">${escapeUserCell(v.admin_notes)}</p></div>` : ''}
                     </div>
                 `;
-                Alert.show("Examen de Vérification", html, async () => {
-                    await axios.put(`${API_URL}/admin/verifications/${id}`, { status: 'approved' }, { headers: { Authorization: `Bearer ${token}` } });
-                    alert("Utilisateur vérifié !"); closeImpactModal(); loadVerifications();
-                }, "Accorder le Badge", "blue");
+
+                const modalActions = [`<button onclick="closeImpactModal()" class="flex-1 rounded-2xl bg-gray-100 py-4 text-[10px] font-black uppercase text-gray-600">Fermer</button>`];
+                if (status === 'pending') {
+                    modalActions.push(
+                        `<button onclick="rejectVerification('${v.id}')" class="flex-1 rounded-2xl bg-red-50 py-4 text-[10px] font-black uppercase text-red-600">Désapprouver</button>`,
+                        `<button onclick="handleVerificationDecision('${v.id}', 'approved')" class="flex-[2] rounded-2xl bg-blue-600 py-4 text-[10px] font-black uppercase text-white shadow-lg">Accorder le badge</button>`
+                    );
+                } else if (status === 'approved') {
+                    modalActions.push(`<button onclick="rejectVerification('${v.id}')" class="flex-1 rounded-2xl bg-red-50 py-4 text-[10px] font-black uppercase text-red-600">Retirer le badge</button>`);
+                } else if (status === 'rejected') {
+                    modalActions.push(`<button onclick="handleVerificationDecision('${v.id}', 'approved')" class="flex-1 rounded-2xl bg-blue-600 py-4 text-[10px] font-black uppercase text-white">Accorder le badge</button>`);
+                }
+                footer.innerHTML = modalActions.join('');
+                modal.classList.remove('hidden');
+                lucide.createIcons();
+                makeDraggable('impact-modal', 'impact-card', 'impact-header');
             } catch (e) {
                 toast(e.response?.data?.error || "Erreur lors du chargement de la vérification.", "error");
+            }
+        }
+
+        function rejectVerification(id) {
+            const html = `
+                <div class="space-y-4 text-left">
+                    <div class="rounded-2xl border border-red-100 bg-red-50 p-4">
+                        <p class="text-xs font-black uppercase tracking-widest text-red-600">Motif obligatoire</p>
+                        <p class="mt-1 text-sm text-red-800">Expliquez à l’utilisateur pourquoi sa demande est refusée et comment la corriger.</p>
+                    </div>
+                    <textarea id="verification-rejection-reason" maxlength="2000" class="h-36 w-full rounded-2xl border border-gray-200 bg-gray-50 p-4 text-sm outline-none focus:border-red-400" placeholder="Saisissez le motif de désapprobation..."></textarea>
+                </div>
+            `;
+            Alert.show("Désapprouver la vérification", html, async () => {
+                const reason = document.getElementById('verification-rejection-reason')?.value.trim();
+                if (!reason) {
+                    alert("Veuillez saisir un motif pour informer l’utilisateur.");
+                    return;
+                }
+                await handleVerificationDecision(id, 'rejected', reason);
+            }, "Confirmer le refus", "red");
+        }
+
+        async function handleVerificationDecision(id, status, adminNotes = '') {
+            try {
+                const response = await axios.put(`${API_URL}/admin/verifications/${id}`, {
+                    status,
+                    admin_notes: adminNotes,
+                }, { headers: { Authorization: `Bearer ${token}` } });
+                toast(response.data.message || (status === 'approved' ? "Badge accordé." : "Demande désapprouvée."), "success");
+                closeImpactModal();
+                loadVerifications();
+            } catch (e) {
+                toast(e.response?.data?.error || "Impossible d’enregistrer la décision.", "error");
             }
         }
 

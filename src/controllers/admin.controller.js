@@ -11,6 +11,7 @@ const employerController = require('./employer.controller');
 const deviceSessionService = require('../services/device-session.service');
 
 const DEFAULT_LEGAL_VERSION = '93.0.0';
+const DEFAULT_APP_VERSION = process.env.APP_VERSION || '96.0.0';
 const LEGAL_DOCUMENT_TYPES = ['tos', 'privacy'];
 
 const readDefaultLegalContent = (type) => {
@@ -184,7 +185,10 @@ const initializeAdminTables = async () => {
   // Initialiser avec la version actuelle de l'application si aucune config n'existe
   const existingConfig = await query('SELECT id FROM public.app_configs LIMIT 1');
   if (existingConfig.rows.length === 0) {
-    await query(`INSERT INTO public.app_configs (current_version, force_update, active) VALUES ('93.0.0', false, true)`);
+    await query(
+      'INSERT INTO public.app_configs (current_version, force_update, active) VALUES ($1, false, true)',
+      [DEFAULT_APP_VERSION]
+    );
   }
 
   await ensureLegalDocuments();
@@ -2986,7 +2990,8 @@ const getAppConfig = asyncHandler(async (req, res) => {
     ORDER BY last_update_at DESC NULLS LAST
   `);
 
-  const currentAppVersion = '93.0.0';
+  const reportedVersions = statsRes.rows.map((row) => row.app_version);
+  const currentAppVersion = getLatestAppVersion([DEFAULT_APP_VERSION, ...reportedVersions]);
 
   res.json({
     success: true,
@@ -2999,6 +3004,11 @@ const getAppConfig = asyncHandler(async (req, res) => {
 
 const updateAppConfig = asyncHandler(async (req, res) => {
   const { current_version, force_update, update_url, release_notes, target_user_ids = [], active = true } = req.body;
+
+  if (typeof current_version !== 'string' || !/^\d+(?:\.\d+){1,2}$/.test(current_version.trim()) ||
+      typeof update_url !== 'string' || !update_url.trim()) {
+    return res.status(400).json({ success: false, error: 'Une version et un lien de téléchargement sont obligatoires.' });
+  }
 
   await ensureAdminTables();
 
@@ -3019,7 +3029,8 @@ const updateAppConfig = asyncHandler(async (req, res) => {
     force_update,
     update_url,
     release_notes,
-    target_user_ids
+    target_user_ids,
+    active
   });
 
   await logAdminAction(req, 'update_app_config', 'config', result.rows[0].id, req.body);
@@ -3035,7 +3046,12 @@ const deleteAppConfig = asyncHandler(async (req, res) => {
   const canExecute = await processSensitiveAction(req, 'delete_config', id, 'AppConfig', { deleted: true }, 'config', 'update');
   if (!canExecute) return res.json({ success: true, pending: true, message: 'Demande de suppression config mise en attente.' });
 
-  await query('DELETE FROM public.app_configs WHERE id = $1', [id]);
+  const deleted = await query('DELETE FROM public.app_configs WHERE id = $1 RETURNING current_version', [id]);
+  if (deleted.rows[0]) {
+    socketService.broadcast('app_config_removed', {
+      current_version: deleted.rows[0].current_version
+    });
+  }
   await logAdminAction(req, 'delete_app_config', 'config', id, { deleted: true });
   res.json({ success: true, message: 'Configuration de mise à jour supprimée.' });
 });
@@ -3046,8 +3062,10 @@ const deleteAppConfig = asyncHandler(async (req, res) => {
  */
 function isVersionGreaterOrEqual(v1, v2) {
   if (!v1 || !v2) return false;
-  const parts1 = v1.split('.').map(Number);
-  const parts2 = v2.split('.').map(Number);
+  const parts1 = String(v1).split('.').map(Number);
+  const parts2 = String(v2).split('.').map(Number);
+  if (parts1.some((part) => !Number.isInteger(part) || part < 0) ||
+      parts2.some((part) => !Number.isInteger(part) || part < 0)) return false;
 
   for (let i = 0; i < Math.max(parts1.length, parts2.length); i++) {
     const p1 = parts1[i] || 0;
@@ -3056,6 +3074,14 @@ function isVersionGreaterOrEqual(v1, v2) {
     if (p1 < p2) return false;
   }
   return true; // Égal
+}
+
+function getLatestAppVersion(versions) {
+  return versions
+    .filter((version) => typeof version === 'string' && version.trim())
+    .reduce((latest, version) => (
+      isVersionGreaterOrEqual(version, latest) ? version : latest
+    ), DEFAULT_APP_VERSION);
 }
 
 /**
@@ -3930,6 +3956,8 @@ module.exports = {
   updateAppConfig,
   deleteAppConfig,
   checkUpdate,
+  isVersionGreaterOrEqual,
+  getLatestAppVersion,
   reportUpdateDone,
   getLegalDocs,
   updateLegalDoc,

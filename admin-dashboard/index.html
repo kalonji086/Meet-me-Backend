@@ -1924,7 +1924,7 @@
                     <header class="admin-control-hero admin-config-heading">
                         <div class="admin-control-hero-copy">
                             <span class="admin-control-hero-icon"><i data-lucide="settings" class="h-5 w-5"></i></span>
-                            <div class="min-w-0"><h3>Configuration de l’application</h3><p>Gérez la diffusion des versions et suivez leur adoption.</p></div>
+                            <div class="min-w-0"><h3>Configuration de l’application</h3><p>Version du code détectée : <strong id="current-app-version" class="text-purple-700">—</strong> · Suivez l’adoption et diffusez les mises à jour.</p></div>
                         </div>
                         <button type="button" class="admin-module-refresh" onclick="loadConfig()"><i data-lucide="refresh-cw" class="h-4 w-4"></i><span>Actualiser</span></button>
                     </header>
@@ -1936,7 +1936,7 @@
                                 <div class="space-y-4">
                                     <div>
                                         <label class="text-[10px] font-black text-gray-400 uppercase tracking-widest px-2 mb-1 block">Version Cible</label>
-                                        <input type="text" id="up-version" placeholder="93.0.0" class="w-full p-4 bg-gray-50 border border-gray-100 rounded-2xl font-bold text-sm outline-none focus:border-purple-500">
+                                        <input type="text" id="up-version" placeholder="96.0.0" class="w-full p-4 bg-gray-50 border border-gray-100 rounded-2xl font-bold text-sm outline-none focus:border-purple-500">
                                     </div>
                                     <div>
                                         <label class="text-[10px] font-black text-gray-400 uppercase tracking-widest px-2 mb-1 block">Lien de Téléchargement</label>
@@ -3319,6 +3319,13 @@
                 if (!document.getElementById('section-login-tracking').classList.contains('hidden')) {
                     clearTimeout(loginTrackingRefreshTimer);
                     loginTrackingRefreshTimer = setTimeout(() => loadLoginTracking(), 1000);
+                }
+            });
+            let appVersionRefreshTimer;
+            socket.on('admin:app_version_updated', () => {
+                if (!document.getElementById('section-config').classList.contains('hidden')) {
+                    clearTimeout(appVersionRefreshTimer);
+                    appVersionRefreshTimer = setTimeout(() => loadConfig(), 300);
                 }
             });
             socket.on('admin_user_deleted', () => scheduleAdminStatsRefresh());
@@ -8017,14 +8024,31 @@
             } catch (e) { alert("Erreur."); }
         }
 
+        function getLatestAppVersion(versions) {
+            return versions
+                .filter(version => typeof version === 'string' && version.trim())
+                .reduce((latest, candidate) => {
+                    if (!latest) return candidate;
+                    const latestParts = latest.split('.').map(Number);
+                    const candidateParts = candidate.split('.').map(Number);
+                    for (let index = 0; index < Math.max(latestParts.length, candidateParts.length); index += 1) {
+                        const difference = (candidateParts[index] || 0) - (latestParts[index] || 0);
+                        if (difference) return difference > 0 ? candidate : latest;
+                    }
+                    return latest;
+                }, '');
+        }
+
         async function loadConfig() {
             try {
                 const res = await axios.get(`${API_URL}/admin/app-config`, { headers: { Authorization: `Bearer ${token}` } });
                 const { config, stats, users, currentAppVersion } = res.data;
+                document.getElementById('current-app-version').textContent = currentAppVersion || 'Non détectée';
+                const adoptionVersion = getLatestAppVersion([config?.current_version, currentAppVersion]) || '96.0.0';
 
                 // Pré-remplir le formulaire avec la config actuelle
                 if (config) {
-                    document.getElementById('up-version').value = config.current_version;
+                    document.getElementById('up-version').value = adoptionVersion;
                     document.getElementById('up-url').value = config.update_url || '';
                     document.getElementById('up-notes').value = config.release_notes || '';
                     document.getElementById('up-force').checked = config.force_update;
@@ -8034,9 +8058,19 @@
 
                 // Afficher les stats de version
                 const statsContainer = document.getElementById('update-stats-container');
-                statsContainer.innerHTML = stats.map(s => {
-                    const isLatest = s.app_version === currentAppVersion;
-                    const percent = Math.round((s.count / users.length) * 100);
+                statsContainer.innerHTML = [...stats].sort((a, b) => {
+                    if (!a.app_version) return 1;
+                    if (!b.app_version) return -1;
+                    const versionA = String(a.app_version).split('.').map(Number);
+                    const versionB = String(b.app_version).split('.').map(Number);
+                    for (let index = 0; index < Math.max(versionA.length, versionB.length); index += 1) {
+                        const difference = (versionB[index] || 0) - (versionA[index] || 0);
+                        if (difference) return difference;
+                    }
+                    return 0;
+                }).map(s => {
+                    const isLatest = s.app_version === adoptionVersion;
+                    const percent = users.length ? Math.round((s.count / users.length) * 100) : 0;
                     return `
                         <div class="p-4 bg-gray-50 rounded-2xl border border-gray-100">
                             <div class="flex justify-between items-center mb-2">
@@ -8053,9 +8087,14 @@
                 // Afficher le tracking par utilisateur
                 const trackingTable = document.getElementById('update-tracking-table');
                 trackingTable.innerHTML = users.map(u => {
-                    const isLatest = u.app_version === currentAppVersion;
+                    const isLatest = u.app_version === adoptionVersion;
                     const info = u.device_info || {};
-                    const isTargeted = config?.target_user_ids?.includes(u.id);
+                    const isForceTargeted = Boolean(
+                        config?.force_update && config?.target_user_ids?.map(String).includes(String(u.id))
+                    );
+                    const lastReported = u.last_update_at
+                        ? new Date(u.last_update_at).toLocaleString('fr-FR')
+                        : 'Jamais signalée';
 
                     return `
                         <tr class="border-b border-gray-50 hover:bg-gray-50 transition-all">
@@ -8065,17 +8104,16 @@
                                 </div>
                             </td>
                             <td class="px-8 py-4">
-                                <span class="px-3 py-1 rounded-lg text-[9px] font-black ${isLatest ? 'bg-green-50 text-green-600' : 'bg-orange-50 text-orange-600'}">
-                                    ${u.app_version || 'À JOUR'}
-                                </span>
+                                <span class="px-3 py-1 rounded-lg text-[9px] font-black ${isLatest ? 'bg-green-50 text-green-600' : 'bg-orange-50 text-orange-600'}">${u.app_version || 'Inconnue'}</span>
+                                <p class="mt-1 text-[9px] text-gray-400">${lastReported}</p>
                             </td>
                             <td class="px-8 py-4">
                                 <p class="text-[9px] font-bold text-gray-400 uppercase">${info.brand || 'Inconnu'} ${info.model || ''}</p>
                             </td>
                             <td class="px-8 py-4 text-right">
                                 ${!isLatest ? `
-                                    <button onclick="forceUpdateForUser('${u.id}', '${u.full_name}')" class="px-4 py-1.5 ${isTargeted ? 'bg-purple-600 text-white' : 'bg-purple-50 text-purple-600'} rounded-lg text-[9px] font-black uppercase hover:shadow-md transition-all">
-                                        ${isTargeted ? 'DÉJÀ FORCÉ' : 'FORCER MAJ'}
+                                    <button onclick="forceUpdateForUser('${u.id}', '${u.full_name}')" class="px-4 py-1.5 ${isForceTargeted ? 'bg-purple-600 text-white' : 'bg-purple-50 text-purple-600'} rounded-lg text-[9px] font-black uppercase hover:shadow-md transition-all">
+                                        ${isForceTargeted ? 'DÉJÀ FORCÉ' : 'FORCER MAJ'}
                                     </button>
                                 ` : '<i data-lucide="check-circle-2" class="w-4 h-4 text-green-500 inline-block"></i>'}
                             </td>
@@ -8127,14 +8165,19 @@
                 const res = await axios.get(`${API_URL}/admin/app-config`, { headers: { Authorization: `Bearer ${token}` } });
                 const config = res.data.config;
                 if (!config) return alert("Publiez d'abord une mise à jour globale.");
+                if (!config.active) return alert("Publiez d'abord une mise à jour active.");
+                if (!config.update_url) return alert("Ajoutez d'abord un lien de téléchargement à la mise à jour.");
 
-                const targetIds = config.target_user_ids || [];
-                if (targetIds.includes(userId)) return alert("Déjà forcé pour cet utilisateur.");
+                const targetVersion = getLatestAppVersion([config.current_version, res.data.currentAppVersion]);
+                const targetIds = (config.target_user_ids || []).map(String);
+                if (targetIds.includes(String(userId)) && config.force_update) return alert("Déjà forcé pour cet utilisateur.");
 
                 targetIds.push(userId);
 
                 await axios.post(`${API_URL}/admin/app-config`, {
                     ...config,
+                    current_version: targetVersion,
+                    force_update: true,
                     target_user_ids: targetIds
                 }, { headers: { Authorization: `Bearer ${token}` } });
 

@@ -367,7 +367,7 @@ class SocketService {
    */
   async handleAuthentication(socket, data) {
     try {
-      const { userId, token } = data;
+      const { userId, token, appVersion } = data;
 
       if (!userId || !token) {
         socket.emit('authentication_error', { error: 'Données d\'authentification manquantes' });
@@ -404,6 +404,19 @@ class SocketService {
         return;
       }
       if (decoded.sid) await deviceSessionService.touchSession(decoded.sid);
+      if (typeof appVersion === 'string' && /^\d+(?:\.\d+){1,2}$/.test(appVersion)) {
+        const versionUpdate = await query(
+          'UPDATE public.profiles SET app_version = $1, last_update_at = NOW() WHERE id = $2 RETURNING last_update_at',
+          [appVersion, userId]
+        );
+        if (versionUpdate.rows[0]) {
+          this.broadcast('admin:app_version_updated', {
+            userId,
+            appVersion,
+            last_update_at: versionUpdate.rows[0].last_update_at
+          });
+        }
+      }
 
       // Stocker la connexion
       this.connectedUsers.set(socket.id, userId);

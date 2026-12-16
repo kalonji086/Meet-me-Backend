@@ -2673,6 +2673,14 @@
                 const msgEl = document.getElementById('impact-message');
                 if (msgEl) msgEl.innerHTML = html;
 
+                const footer = document.getElementById('impact-footer');
+                if (footer) {
+                    footer.innerHTML = `
+                        <button type="button" onclick="closeImpactModal()" class="flex-1 py-4 bg-gray-100 text-gray-500 font-black rounded-2xl uppercase text-xs tracking-widest hover:bg-gray-200 transition-all">RETOUR</button>
+                        <button type="button" id="impact-confirm-btn" class="flex-[2] py-4 bg-${color}-600 text-white font-black rounded-2xl shadow-lg uppercase text-xs tracking-widest hover:bg-${color}-700 transition-all">${confirmText}</button>
+                    `;
+                }
+
                 const btn = document.getElementById('impact-confirm-btn');
                 if (btn) {
                     btn.innerText = confirmText;

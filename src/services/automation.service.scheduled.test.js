@@ -13,6 +13,7 @@ jest.mock('./message-read.service', () => ({ countUnreadMessages: jest.fn() }));
 jest.mock('../utils/logger', () => ({ error: jest.fn(), info: jest.fn(), warn: jest.fn() }));
 
 const { query, pool } = require('../config/db');
+const cron = require('node-cron');
 const socketService = require('./socket.service');
 const notificationService = require('./notification.service');
 const { countUnreadMessages } = require('./message-read.service');
@@ -26,10 +27,21 @@ const messageId = '55555555-5555-4555-8555-555555555555';
 
 beforeEach(() => {
   jest.clearAllMocks();
+  automationService.isInitialized = false;
   countUnreadMessages.mockResolvedValue(0);
 });
 
 describe('scheduled message delivery', () => {
+  it('starts polling and immediately processes messages that became due while the server was unavailable', async () => {
+    query.mockResolvedValue({ rows: [] });
+
+    automationService.initialize();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(cron.schedule).toHaveBeenCalledWith('* * * * *', expect.any(Function));
+    expect(query.mock.calls.some(([sql]) => sql.includes("scheduled_at <= NOW()"))).toBe(true);
+  });
+
   it('persists due messages once and emits the existing chat event', async () => {
     const scheduled = {
       id: scheduledMessageId,

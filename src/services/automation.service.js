@@ -39,6 +39,7 @@ class AutomationService {
 
     this.isInitialized = true;
     logger.info('🚀 Service d\'automatisation initialisé (Cron Jobs actifs)');
+    void this.processScheduledMessages();
   }
 
   async processScheduledMessages() {
@@ -66,6 +67,9 @@ class AutomationService {
         WHERE schedule.id = due.id
         RETURNING schedule.id
       `);
+      if (due.rows.length > 0) {
+        logger.info(`Traitement de ${due.rows.length} message(s) programmé(s).`);
+      }
 
       for (const scheduledMessage of due.rows) {
         const client = await pool.connect();

@@ -62,13 +62,13 @@ class Server {
     this.initializeRoutes();
     this.initializeSocketIO();
     this.initializeErrorHandling();
-    this.initializeAutomation();
 
     this.server.listen(this.port, '0.0.0.0', () => {
       logger.info(`🚀 Server listening on port ${this.port}`);
       this.initializeDatabase()
         .then(() => {
           this.isReady = true;
+          this.initializeAutomation();
           logger.info('✅ Server is ready');
         })
         .catch((error) => {
